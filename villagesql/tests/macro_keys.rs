@@ -1,7 +1,7 @@
 //! Every combination and order of setting keys compiles, on `func!`,
 //! `agg_func!`, and `varargs_func!`. This is a compile-time check: if any
 //! call below stops matching a macro arm, `cargo test` fails to build.
-//! 
+//!
 //! The cases that must NOT compile (typos, repeated keys, state keys after
 //! settings) are `compile_fail` doctests on `FuncSettings` in `src/lib.rs`.
 

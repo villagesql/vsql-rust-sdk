@@ -586,33 +586,33 @@ unsafe impl Sync for FuncDescriptor {}
 /// If you see "struct `FuncSettings` has no field named `postrun`" (or `state`,
 /// `prerun`, `clear`, `accumulate`), a state key came after a setting. State
 /// keys must come first, right after the signature.
-/// 
+///
 // Maintainers: stable rustdoc does not check the error code after
 // `compile_fail`, only that the example fails to build. The codes below are
 // labels for readers. When editing an example, confirm the correct version
 // compiles, so it can't fail for an unrelated reason.
-/// 
+///
 /// Each of these is a compile error:
-/// 
+///
 /// A misspelled key:
-/// 
+///
 /// ```compile_fail,E0560
 /// # use villagesql::{InValue, Type, VdfReturn};
 /// # fn plain(_args: &[InValue]) -> VdfReturn { VdfReturn::null() }
 /// let _ = villagesql::func!(plain, "f", [] -> Type::String, determinstic: true);
 /// ```
-/// 
+///
 /// The same key twice:
-/// 
+///
 /// ```compile_fail,E0062
 /// # use villagesql::{InValue, Type, VdfReturn};
 /// # fn plain(_args: &[InValue]) -> VdfReturn { VdfReturn::null() }
 /// let _ = villagesql::func!(plain, "f", [] -> Type::String,
 ///     deterministic: true, deterministic: false);
 /// ```
-/// 
+///
 /// A state key after a setting:
-/// 
+///
 /// ```compile_fail,E0560
 /// # use villagesql::{InValue, PrerunArgs, PrerunResult, Type, VdfReturn};
 /// # fn counted(_state: &mut i64, _args: &[InValue]) -> VdfReturn { VdfReturn::null() }
