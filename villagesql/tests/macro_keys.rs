@@ -1,6 +1,9 @@
 //! Every combination and order of setting keys compiles, on `func!`,
 //! `agg_func!`, and `varargs_func!`. This is a compile-time check: if any
 //! call below stops matching a macro arm, `cargo test` fails to build.
+//! 
+//! The cases that must NOT compile (typos, repeated keys, state keys after
+//! settings) are `compile_fail` doctests on `FuncSettings` in `src/lib.rs`.
 
 use villagesql::{InValue, PrerunArgs, PrerunResult, Type, VdfReturn};
 
@@ -11,6 +14,8 @@ fn plain(_args: &[InValue]) -> VdfReturn {
 fn setup(_args: PrerunArgs, out: PrerunResult<i64>) {
     out.set_state(0);
 }
+
+fn validate(_args: PrerunArgs, _out: PrerunResult<()>) {}
 
 fn counted(_state: &mut i64, _args: &[InValue]) -> VdfReturn {
     VdfReturn::null()
@@ -59,4 +64,14 @@ fn setting_combos_compile() {
     let _ = villagesql::varargs_func!(plain, "k", [..] -> Type::String);
     let _ = villagesql::varargs_func!(plain, "l", [..] -> Type::String,
         buffer_size: 64, deterministic: true);
+    // Demonstrating rearranging settings.
+    let _ = villagesql::varargs_func!(counted, "m", [..] -> Type::Int,
+        state: i64, prerun: setup, postrun: teardown, deterministic: true, buffer_size: 32);
+    let _ = villagesql::varargs_func!(counted, "n", [..] -> Type::Int,
+        state: i64, prerun: setup, buffer_size: 32);
+    let _ = villagesql::varargs_func!(plain, "o", [..] -> Type::String,
+        prerun: validate, deterministic: true);
+
+    // Trailing comma after the last setting is accepted.
+    let _ = villagesql::func!(plain, "p", [] -> Type::String, deterministic: true,);
 }

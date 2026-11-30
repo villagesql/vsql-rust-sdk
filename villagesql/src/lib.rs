@@ -582,6 +582,45 @@ unsafe impl Sync for FuncDescriptor {}
 ///
 /// Each field is one optional key. A key the author leaves out takes its value
 /// from [`FuncSettings::DEFAULT`].
+///
+/// If you see "struct `FuncSettings` has no field named `postrun`" (or `state`,
+/// `prerun`, `clear`, `accumulate`), a state key came after a setting. State
+/// keys must come first, right after the signature.
+/// 
+// Maintainers: stable rustdoc does not check the error code after
+// `compile_fail`, only that the example fails to build. The codes below are
+// labels for readers. When editing an example, confirm the correct version
+// compiles, so it can't fail for an unrelated reason.
+/// 
+/// Each of these is a compile error:
+/// 
+/// A misspelled key:
+/// 
+/// ```compile_fail,E0560
+/// # use villagesql::{InValue, Type, VdfReturn};
+/// # fn plain(_args: &[InValue]) -> VdfReturn { VdfReturn::null() }
+/// let _ = villagesql::func!(plain, "f", [] -> Type::String, determinstic: true);
+/// ```
+/// 
+/// The same key twice:
+/// 
+/// ```compile_fail,E0062
+/// # use villagesql::{InValue, Type, VdfReturn};
+/// # fn plain(_args: &[InValue]) -> VdfReturn { VdfReturn::null() }
+/// let _ = villagesql::func!(plain, "f", [] -> Type::String,
+///     deterministic: true, deterministic: false);
+/// ```
+/// 
+/// A state key after a setting:
+/// 
+/// ```compile_fail,E0560
+/// # use villagesql::{InValue, PrerunArgs, PrerunResult, Type, VdfReturn};
+/// # fn counted(_state: &mut i64, _args: &[InValue]) -> VdfReturn { VdfReturn::null() }
+/// # fn setup(_args: PrerunArgs, out: PrerunResult<i64>) { out.set_state(0); }
+/// # fn teardown(_state: &mut i64) {}
+/// let _ = villagesql::func!(counted, "f", [] -> Type::Int,
+///     state: i64, prerun: setup, deterministic: true, postrun: teardown);
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct FuncSettings {
     /// Bytes to reserve for a string or binary result. `0` asks for the server
@@ -1709,6 +1748,23 @@ macro_rules! extension {
     };
 }
 
+/// Builds the [`FuncSettings`] for one [`func!`], [`agg_func!`], or
+/// [`varargs_func!`] declaration. Internal to those macros.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __func_settings {
+    ($($key:ident: $val:expr),*) => {{
+        // `allow`: when an author gives every setting, `..DEFAULT` fills
+        // nothing, and clippy would warn in the author's crate.
+        #[allow(clippy::needless_update)]
+        let settings = $crate::FuncSettings {
+            $($key: $val,)*
+            ..$crate::FuncSettings::DEFAULT
+        };
+        settings
+    }};
+}
+
 /// Build a [`FuncDescriptor`] for one VDF and generate its `extern "C"` trampoline.
 ///
 /// The first three arguments are always the same: the Rust function, the name SQL
@@ -1803,7 +1859,7 @@ macro_rules! func {
     // the automatic drop. `postrun:` names a fn(&mut State).
     ($impl_fn:ident, $sql_name:literal, [$($param:expr),* $(,)?] -> $ret:expr,
      state: $state:ty, prerun: $prerun:ident, postrun: $postrun:ident
-     $(, $key:ident: $val:expr)*) => {{
+     $(, $key:ident: $val:expr)* $(,)?) => {{
         $crate::paste::paste! {
             unsafe extern "C" fn [< __vsql_trampoline_ $impl_fn >](
                 _ctx: *mut $crate::sys::vef_context_t,
@@ -1827,13 +1883,7 @@ macro_rules! func {
                 $crate::dispatch_postrun_with_hook::<$state>($postrun, args);
             }
             static [< __VSQL_PARAMS_ $impl_fn:upper >]: &[$crate::Type] = &[$($param),*];
-            // `allow`: when an author gives every setting, `..DEFAULT` fills
-            // nothing, and clippy would warn in the author's crate.
-            #[allow(clippy::needless_update)]
-            let settings = $crate::FuncSettings {
-                $($key: $val,)*
-                ..$crate::FuncSettings::DEFAULT
-            };
+            let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
                 sql_name: concat!($sql_name, "\0").as_bytes().as_ptr()
                     as *const ::std::os::raw::c_char,
@@ -1855,7 +1905,7 @@ macro_rules! func {
     // names the setup fn.
     ($impl_fn:ident, $sql_name:literal, [$($param:expr),* $(,)?] -> $ret:expr,
      state: $state:ty, prerun: $prerun:ident
-     $(, $key:ident: $val:expr)*) => {{
+     $(, $key:ident: $val:expr)* $(,)?) => {{
         $crate::paste::paste! {
             // row trampoline borrows the state.
             unsafe extern "C" fn [< __vsql_trampoline_ $impl_fn >](
@@ -1882,13 +1932,7 @@ macro_rules! func {
                 $crate::dispatch_postrun::<$state>(args);
             }
             static [< __VSQL_PARAMS_ $impl_fn:upper >]: &[$crate::Type] = &[$($param),*];
-            // `allow`: when an author gives every setting, `..DEFAULT` fills
-            // nothing, and clippy would warn in the author's crate.
-            #[allow(clippy::needless_update)]
-            let settings = $crate::FuncSettings {
-                $($key: $val,)*
-                ..$crate::FuncSettings::DEFAULT
-            };
+            let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
                 sql_name: concat!($sql_name, "\0").as_bytes().as_ptr()
                     as *const ::std::os::raw::c_char,
@@ -1910,7 +1954,7 @@ macro_rules! func {
     // the first chance. Any combination of setting keys works; each one left
     // out takes its value from `FuncSettings::DEFAULT`.
     ($impl_fn:ident, $sql_name:literal, [$($param:expr),* $(,)?] -> $ret:expr
-     $(, $key:ident: $val:expr)*) => {{
+     $(, $key:ident: $val:expr)* $(,)?) => {{
         $crate::paste::paste! {
             unsafe extern "C" fn [< __vsql_trampoline_ $impl_fn >](
                 _ctx: *mut $crate::sys::vef_context_t,
@@ -1920,13 +1964,7 @@ macro_rules! func {
                 $crate::dispatch_vdf($impl_fn, args, result);
             }
             static [< __VSQL_PARAMS_ $impl_fn:upper >]: &[$crate::Type] = &[$($param),*];
-            // `allow`: when an author gives every setting, `..DEFAULT` fills
-            // nothing, and clippy would warn in the author's crate.
-            #[allow(clippy::needless_update)]
-            let settings = $crate::FuncSettings {
-                $($key: $val,)*
-                ..$crate::FuncSettings::DEFAULT
-            };
+            let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
                 sql_name: concat!($sql_name, "\0").as_bytes().as_ptr()
                     as *const ::std::os::raw::c_char,
@@ -2004,7 +2042,7 @@ macro_rules! agg_func {
     // value from `FuncSettings::DEFAULT`.
     ($result_fn:ident, $sql_name:literal, [$($param:expr),* $(,)?] -> $ret:expr,
      state: $state:ty, clear: $clear:ident, accumulate: $accum:ident
-     $(, $key:ident: $val:expr)*) => {{
+     $(, $key:ident: $val:expr)* $(,)?) => {{
         $crate::paste::paste! {
             // result trampoline: occupies the `vdf` slot. Called once per group.
             unsafe extern "C" fn [< __vsql_trampoline_ $result_fn >](
@@ -2047,13 +2085,7 @@ macro_rules! agg_func {
                 $crate::dispatch_accumulate::<$state>($accum, args, result);
             }
             static [< __VSQL_PARAMS_ $result_fn:upper >]: &[$crate::Type] = &[$($param),*];
-            // `allow`: when an author gives every setting, `..DEFAULT` fills
-            // nothing, and clippy would warn in the author's crate.
-            #[allow(clippy::needless_update)]
-            let settings = $crate::FuncSettings {
-                $($key: $val,)*
-                ..$crate::FuncSettings::DEFAULT
-            };
+            let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
                 sql_name: concat!($sql_name, "\0").as_bytes().as_ptr()
                     as *const ::std::os::raw::c_char,
@@ -2139,7 +2171,7 @@ macro_rules! varargs_func {
     // State and author postrun.
     ($impl_fn:ident, $sql_name:literal, [..] -> $ret:expr,
      state: $state:ty, prerun: $prerun:ident, postrun: $postrun:ident
-     $(, $key:ident: $val:expr)*) => {{
+     $(, $key:ident: $val:expr)* $(,)?) => {{
         $crate::paste::paste! {
             unsafe extern "C" fn [< __vsql_trampoline_ $impl_fn >](
                 _ctx: *mut $crate::sys::vef_context_t,
@@ -2162,13 +2194,7 @@ macro_rules! varargs_func {
             ) {
                 $crate::dispatch_postrun_with_hook::<$state>($postrun, args);
             }
-            // `allow`: when an author gives every setting, `..DEFAULT` fills
-            // nothing, and clippy would warn in the author's crate.
-            #[allow(clippy::needless_update)]
-            let settings = $crate::FuncSettings {
-                $($key: $val,)*
-                ..$crate::FuncSettings::DEFAULT
-            };
+            let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
                 sql_name: concat!($sql_name, "\0").as_bytes().as_ptr()
                     as *const ::std::os::raw::c_char,
@@ -2188,7 +2214,7 @@ macro_rules! varargs_func {
     // State: prerun validates and sets up state; auto-dropped after the last row.
     ($impl_fn:ident, $sql_name:literal, [..] -> $ret:expr,
      state: $state:ty, prerun: $prerun:ident
-     $(, $key:ident: $val:expr)*) => {{
+     $(, $key:ident: $val:expr)* $(,)?) => {{
         $crate::paste::paste! {
             // row trampoline borrows the state.
             unsafe extern "C" fn [< __vsql_trampoline_ $impl_fn >](
@@ -2214,13 +2240,7 @@ macro_rules! varargs_func {
             ) {
                 $crate::dispatch_postrun::<$state>(args);
             }
-            // `allow`: when an author gives every setting, `..DEFAULT` fills
-            // nothing, and clippy would warn in the author's crate.
-            #[allow(clippy::needless_update)]
-            let settings = $crate::FuncSettings {
-                $($key: $val,)*
-                ..$crate::FuncSettings::DEFAULT
-            };
+            let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
                 sql_name: concat!($sql_name, "\0").as_bytes().as_ptr()
                     as *const ::std::os::raw::c_char,
@@ -2240,7 +2260,7 @@ macro_rules! varargs_func {
     // Prerun only: validation (+ optional buffer sizing), no state.
     ($impl_fn:ident, $sql_name:literal, [..] -> $ret:expr,
      prerun: $prerun:ident
-     $(, $key:ident: $val:expr)*) => {{
+     $(, $key:ident: $val:expr)* $(,)?) => {{
         $crate::paste::paste! {
             // row trampoline: STATELESS. dispatch_vdf, not _with_state.
             unsafe extern "C" fn [< __vsql_trampoline_ $impl_fn >](
@@ -2258,13 +2278,7 @@ macro_rules! varargs_func {
             ) {
                 $crate::dispatch_prerun::<()>($prerun, args, result);
             }
-            // `allow`: when an author gives every setting, `..DEFAULT` fills
-            // nothing, and clippy would warn in the author's crate.
-            #[allow(clippy::needless_update)]
-            let settings = $crate::FuncSettings {
-                $($key: $val,)*
-                ..$crate::FuncSettings::DEFAULT
-            };
+            let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
                 sql_name: concat!($sql_name, "\0").as_bytes().as_ptr()
                     as *const ::std::os::raw::c_char,
@@ -2283,7 +2297,7 @@ macro_rules! varargs_func {
 
     // Bare: no prerun, no state, no validation. Must stay LAST.
     ($impl_fn:ident, $sql_name:literal, [..] -> $ret:expr
-     $(, $key:ident: $val:expr)*) => {{
+     $(, $key:ident: $val:expr)* $(,)?) => {{
         $crate::paste::paste! {
             unsafe extern "C" fn [< __vsql_trampoline_ $impl_fn >](
                 _ctx: *mut $crate::sys::vef_context_t,
@@ -2292,13 +2306,7 @@ macro_rules! varargs_func {
             ) {
                 $crate::dispatch_vdf($impl_fn, args, result);
             }
-            // `allow`: when an author gives every setting, `..DEFAULT` fills
-            // nothing, and clippy would warn in the author's crate.
-            #[allow(clippy::needless_update)]
-            let settings = $crate::FuncSettings {
-                $($key: $val,)*
-                ..$crate::FuncSettings::DEFAULT
-            };
+            let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
                 sql_name: concat!($sql_name, "\0").as_bytes().as_ptr()
                     as *const ::std::os::raw::c_char,
