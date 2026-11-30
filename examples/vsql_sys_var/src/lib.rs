@@ -44,6 +44,7 @@ static SPECS: &[SysVarSpec] = &[
         comment: c"Enable the feature",
         default: true,
         on_change: Some(on_enabled_change),
+        sensitive: false,
     },
     SysVarSpec::Int {
         name: c"threshold",
@@ -52,12 +53,14 @@ static SPECS: &[SysVarSpec] = &[
         min: 0,
         max: 60000,
         on_change: None,
+        sensitive: false,
     },
     SysVarSpec::Str {
         name: c"log_path",
         comment: c"Path to the log file",
         default: c"/tmp/vsql_sys_var.log",
         on_change: None,
+        sensitive: false,
     },
 ];
 

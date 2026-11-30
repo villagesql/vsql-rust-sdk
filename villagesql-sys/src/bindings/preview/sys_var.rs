@@ -59,6 +59,7 @@ pub struct vef_sys_var_desc_t {
     pub comment: *const ::std::os::raw::c_char,
     pub type_: vef_var_type_t,
     pub on_change: vef_sys_var_on_change_func_t,
+    pub sensitive: bool,
     pub __bindgen_anon_1: vef_sys_var_desc_t__bindgen_ty_1,
 }
 #[repr(C)]
@@ -204,7 +205,7 @@ const _: () = {
 };
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of vef_sys_var_desc_t"][::std::mem::size_of::<vef_sys_var_desc_t>() - 64usize];
+    ["Size of vef_sys_var_desc_t"][::std::mem::size_of::<vef_sys_var_desc_t>() - 72usize];
     ["Alignment of vef_sys_var_desc_t"][::std::mem::align_of::<vef_sys_var_desc_t>() - 8usize];
     ["Offset of field: vef_sys_var_desc_t::name"]
         [::std::mem::offset_of!(vef_sys_var_desc_t, name) - 0usize];
@@ -214,6 +215,8 @@ const _: () = {
         [::std::mem::offset_of!(vef_sys_var_desc_t, type_) - 16usize];
     ["Offset of field: vef_sys_var_desc_t::on_change"]
         [::std::mem::offset_of!(vef_sys_var_desc_t, on_change) - 24usize];
+    ["Offset of field: vef_sys_var_desc_t::sensitive"]
+        [::std::mem::offset_of!(vef_sys_var_desc_t, sensitive) - 32usize];
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
