@@ -1,0 +1,13 @@
+[package]
+name = "vsql_max_result_length"
+version = "0.1.0"
+edition = "2021"
+description = "Example VillageSQL extension: a STRING function that declares max_result_length"
+license = "GPL-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+villagesql = { path = "../../villagesql" }
