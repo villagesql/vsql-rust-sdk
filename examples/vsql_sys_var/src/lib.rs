@@ -1,12 +1,13 @@
 //! Example `VillageSQL` extension exercising the `vsql::sys_var` capability.
 //!
-//! Declares three system variables — one of each server-supported type — plus an
+//! Declares four system variables — one of each server-supported type — plus an
 //! `on_change` callback on the bool that counts how many times it has been set,
 //! exposed via `vsql_sys_var.change_count()`:
 //!
 //! * `enabled`   BOOL   (default true)   — has an `on_change` callback
 //! * `threshold` INT    (default 1000, range 0..60000)
 //! * `log_path`  STRING (default "`/tmp/vsql_sys_var.log`")
+//! * `api_token` STRING (default "")     - SENSITIVE
 //!
 //! ```sql
 //! SELECT @@global.vsql_sys_var.enabled;     -- 1
@@ -61,6 +62,13 @@ static SPECS: &[SysVarSpec] = &[
         default: c"/tmp/vsql_sys_var.log",
         on_change: None,
         sensitive: false,
+    },
+    SysVarSpec::Str {
+        name: c"api_token",
+        comment: c"API token for an external service",
+        default: c"",
+        on_change: None,
+        sensitive: true,
     },
 ];
 
