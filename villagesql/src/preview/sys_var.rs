@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 const VTABLE_HASH: &[u8] = b"ver-2\0";
 
 /// `capability_config` version tag the server matches against.
-const CONFIG_HASH: &[u8] = b"ver-1\0";
+const CONFIG_HASH: &[u8] = b"ver-2\0";
 
 /// One system variable an extension wants to declare.
 ///
@@ -56,6 +56,10 @@ pub enum SysVarSpec {
         default: bool,
         /// Called after the value changes, or `None` to ignore changes.
         on_change: vef_sys_var_on_change_func_t,
+        /// Mark as SENSITIVE: hidden from SQL users without
+        /// `SENSITIVE_VARIABLES_OBSERVER`, and encrypted by `SET PERSIST` when
+        /// a keyring is loaded. Extension code can still read and set it.
+        sensitive: bool,
     },
     /// An integer variable, constrained to a range the server enforces.
     Int {
@@ -71,6 +75,10 @@ pub enum SysVarSpec {
         max: i64,
         /// Called after the value changes, or `None` to ignore changes.
         on_change: vef_sys_var_on_change_func_t,
+        /// Mark as SENSITIVE: hidden from SQL users without
+        /// `SENSITIVE_VARIABLES_OBSERVER`, and encrypted by `SET PERSIST` when
+        /// a keyring is loaded. Extension code can still read and set it.
+        sensitive: bool,
     },
     /// A string variable.
     Str {
@@ -82,6 +90,10 @@ pub enum SysVarSpec {
         default: &'static CStr,
         /// Called after the value changes, or `None` to ignore changes.
         on_change: vef_sys_var_on_change_func_t,
+        /// Mark as SENSITIVE: hidden from SQL users without
+        /// `SENSITIVE_VARIABLES_OBSERVER`, and encrypted by `SET PERSIST` when
+        /// a keyring is loaded. Extension code can still read and set it.
+        sensitive: bool,
     },
 }
 /// The `vsql::sys_var` capability. Declare it as a `static` in your extension
@@ -232,6 +244,93 @@ impl SysVarCapability {
     }
 }
 
+/// Build the server-facing descriptor for one variable, leaking storage for
+/// its current value. The server keeps the descriptor for the extension's
+/// lifetime, so nothing here is freed.
+fn descriptor(spec: &SysVarSpec) -> vef_sys_var_desc_t {
+    let (name, comment, on_change, sensitive, type_, value) = match spec {
+        SysVarSpec::Bool {
+            name,
+            comment,
+            default,
+            on_change,
+            sensitive,
+        } => {
+            let value_ptr: *mut bool = Box::into_raw(Box::new(*default));
+            (
+                name,
+                comment,
+                on_change,
+                sensitive,
+                VEF_VAR_BOOL,
+                SysVarValue {
+                    boolean: SysVarBool {
+                        value_ptr,
+                        def_val: *default,
+                    },
+                },
+            )
+        }
+        SysVarSpec::Int {
+            name,
+            comment,
+            default,
+            min,
+            max,
+            on_change,
+            sensitive,
+        } => {
+            let value_ptr: *mut i64 = Box::into_raw(Box::new(*default));
+            (
+                name,
+                comment,
+                on_change,
+                sensitive,
+                VEF_VAR_INT,
+                SysVarValue {
+                    integer: SysVarInt {
+                        value_ptr,
+                        def_val: *default,
+                        min_val: *min,
+                        max_val: *max,
+                    },
+                },
+            )
+        }
+        SysVarSpec::Str {
+            name,
+            comment,
+            default,
+            on_change,
+            sensitive,
+        } => {
+            let value_ptr: *mut *mut c_char =
+                Box::into_raw(Box::new(std::ptr::null_mut::<c_char>()));
+            (
+                name,
+                comment,
+                on_change,
+                sensitive,
+                VEF_VAR_STR,
+                SysVarValue {
+                    str_: SysVarStr {
+                        value_ptr,
+                        def_val: default.as_ptr(),
+                    },
+                },
+            )
+        }
+    };
+    vef_sys_var_desc_t {
+        name: name.as_ptr(),
+        comment: comment.as_ptr(),
+        type_,
+        on_change: *on_change,
+        sensitive: *sensitive,
+        __bindgen_anon_1: value,
+    }
+}
+
 impl Capability for &'static SysVarCapability {
     /// Build the registration entry the server resolves at load time, declaring
     /// this capability's system variables.
@@ -246,85 +345,7 @@ impl Capability for &'static SysVarCapability {
         // `free_registration`.
         let mut desc_ptrs: Vec<*const vef_sys_var_desc_t> = Vec::with_capacity(self.specs.len());
         for spec in self.specs {
-            // Each arm leaks storage for the variable's current value and yields
-            // the type-specific (type_, value) pair. The shared descriptor build,
-            // leak, and push happen once below.
-            let (name, comment, on_change, type_, value) = match spec {
-                SysVarSpec::Bool {
-                    name,
-                    comment,
-                    default,
-                    on_change,
-                } => {
-                    let value_ptr: *mut bool = Box::into_raw(Box::new(*default));
-                    (
-                        name,
-                        comment,
-                        on_change,
-                        VEF_VAR_BOOL,
-                        SysVarValue {
-                            boolean: SysVarBool {
-                                value_ptr,
-                                def_val: *default,
-                            },
-                        },
-                    )
-                }
-                SysVarSpec::Int {
-                    name,
-                    comment,
-                    default,
-                    min,
-                    max,
-                    on_change,
-                } => {
-                    let value_ptr: *mut i64 = Box::into_raw(Box::new(*default));
-                    (
-                        name,
-                        comment,
-                        on_change,
-                        VEF_VAR_INT,
-                        SysVarValue {
-                            integer: SysVarInt {
-                                value_ptr,
-                                def_val: *default,
-                                min_val: *min,
-                                max_val: *max,
-                            },
-                        },
-                    )
-                }
-                SysVarSpec::Str {
-                    name,
-                    comment,
-                    default,
-                    on_change,
-                } => {
-                    let value_ptr: *mut *mut c_char =
-                        Box::into_raw(Box::new(std::ptr::null_mut::<c_char>()));
-                    (
-                        name,
-                        comment,
-                        on_change,
-                        VEF_VAR_STR,
-                        SysVarValue {
-                            str_: SysVarStr {
-                                value_ptr,
-                                def_val: default.as_ptr(),
-                            },
-                        },
-                    )
-                }
-            };
-
-            let desc = vef_sys_var_desc_t {
-                name: name.as_ptr(),
-                comment: comment.as_ptr(),
-                type_,
-                on_change: *on_change,
-                __bindgen_anon_1: value,
-            };
-            let desc_ptr: *const vef_sys_var_desc_t = Box::into_raw(Box::new(desc));
+            let desc_ptr: *const vef_sys_var_desc_t = Box::into_raw(Box::new(descriptor(spec)));
             desc_ptrs.push(desc_ptr);
         }
 
