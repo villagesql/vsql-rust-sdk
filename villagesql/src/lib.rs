@@ -2995,7 +2995,7 @@ macro_rules! custom_type {
         $($rest:tt)*
     ) => {
         {
-            const _: () = assert!($max_plen > 0, "max_persistedx_length_must_be_positive");
+            const _: () = assert!($max_plen > 0, "max_persisted_length must be positive");
             $crate::custom_type!(@build $type_name, 0, $max_plen, true, $($rest)*)
         }
     };
