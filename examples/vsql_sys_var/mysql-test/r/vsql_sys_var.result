@@ -44,6 +44,16 @@ SET GLOBAL vsql_sys_var.log_path = '/var/log/custom.log';
 SELECT @@global.vsql_sys_var.log_path;
 @@global.vsql_sys_var.log_path
 /var/log/custom.log
+# SENSITIVE: root holds SENSITIVE_VARIABLES_OBSERVER, so it can set and read it
+SET GLOBAL vsql_sys_var.api_token = 'secret-1';
+SELECT @@global.vsql_sys_var.api_token;
+@@global.vsql_sys_var.api_token
+secret-1
+# A user without SENSITIVE_VARIABLES_OBSERVER can't read it
+CREATE USER u_plain@localhost;
+SELECT @@global.vsql_sys_var.api_token;
+ERROR 42000: Access denied; you need (at least one of) the SENSITIVE_VARIABLES_OBSERVER privilege(s) for this operation
+DROP USER u_plain@localhost;
 UNINSTALL EXTENSION vsql_sys_var;
 # After UNINSTALL the variables are no longer registered
 SELECT @@global.vsql_sys_var.enabled;
