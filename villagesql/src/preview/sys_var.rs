@@ -38,6 +38,7 @@ const CONFIG_HASH: &[u8] = b"ver-2\0";
 
 /// Why a [`SysVarCapability`] call failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SysVarError {
     /// The capability was not wired up. The server never populated the vtable,
     /// its function pointers are null, or its ABI version is older than this
