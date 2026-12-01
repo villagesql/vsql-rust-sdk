@@ -12,11 +12,11 @@ use std::cmp::Ordering;
 use villagesql::{InValue, VdfReturn};
 
 /// The most bytes a `tag` value can take. Matches `max_persisted_length` below.
-const MAX_BYTES: usize = 64;
+const MAX_BYTES: i64 = 64;
 
 /// Text to stored bytes: the label's UTF-8, which must be 1 to 64 bytes.
 fn tag_encode(s: &str) -> Result<Vec<u8>, String> {
-    if s.is_empty() || s.len() > MAX_BYTES {
+    if s.is_empty() || i64::try_from(s.len()).unwrap_or(i64::MAX) > MAX_BYTES {
         return Err(format!(
             "tag: must be 1 to {MAX_BYTES} bytes, got {}",
             s.len()
@@ -54,8 +54,8 @@ villagesql::extension! {
     types: [
         villagesql::custom_type!(
             type_name: "tag",
-            max_persisted_length: 64,
-            max_decode_buffer_length: 64,
+            max_persisted_length: MAX_BYTES,
+            max_decode_buffer_length: MAX_BYTES,
             encode: tag_encode,
             decode: tag_decode,
             compare: tag_compare,

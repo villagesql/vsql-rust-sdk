@@ -2847,7 +2847,13 @@ macro_rules! __vsql_type_vdfs_typed {
 /// 0.0.8 or later). On an older server the extension fails to install, with an error
 /// naming the protocol it needs.
 ///
-///  ```no_run
+/// A variable-length type does not yet accept binary input. At protocol 5, a type
+/// without a `from_binary` function rejects binary-charset values, so
+/// `INSERT ... VALUES (x'6869')` or copying from a `VARBINARY` column fails, even
+/// though the same statement works for a fixed-size type. `custom_type!` has no
+/// `from_binary:` key yet.
+///
+/// ```no_run
 /// # use std::cmp::Ordering;
 /// // A short label, stored as its UTF-8 bytes: 1 to 64 bytes per value.
 /// fn tag_encode(s: &str) -> Result<Vec<u8>, String> {
@@ -2959,7 +2965,10 @@ macro_rules! custom_type {
         max_persisted_length: $max_plen:expr,
         $($rest:tt)*
     ) => {
-        $crate::custom_type!(@build $type_name, 0, $max_plen, true, $($rest)*)
+        {
+            const _: () = assert!($max_plen > 0, "max_persistedx_length_must_be_positive");
+            $crate::custom_type!(@build $type_name, 0, $max_plen, true, $($rest)*)
+        }
     };
     // Shared body. Not part of the public syntax.
     (
@@ -3445,6 +3454,65 @@ mod tests {
                 msg.contains("needs VEF protocol"),
                 "unexpected message: {msg}"
             );
+            free_registration(reg);
+        }
+    }
+
+    fn varlen_encode(s: &str) -> Result<Vec<u8>, String> {
+        if s.is_empty() {
+            return Err("empty".to_string());
+        }
+        Ok(s.as_bytes().to_vec())
+    }
+    fn varlen_decode(b: &[u8]) -> Result<String, String> {
+        String::from_utf8(b.to_vec()).map_err(|e| e.to_string())
+    }
+    fn varlen_compare(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+        a.cmp(b)
+    }
+
+    /// A variable-length type holding up to 16 bytes.
+    // The macro's generated code trips this pedantic lint when expanded inside
+    // this crate. Author crates don't see it, since clippy skips external macros.
+    #[allow(clippy::ptr_as_ptr)]
+    fn varlen_type() -> TypeWithFuncs {
+        crate::custom_type!(
+            type_name: "vl",
+            max_persisted_length: 16,
+            max_decode_buffer_length: 16,
+            encode: varlen_encode,
+            decode: varlen_decode,
+            compare: varlen_compare,
+        )
+    }
+
+    #[test]
+    fn register_rejects_variable_length_type_below_protocol_5() {
+        let arg = register_arg(MIN_PROTOCOL);
+        let types = [varlen_type()];
+        unsafe {
+            let reg = register(&raw const arg, &[], &types, &[]);
+            assert!(!(*reg).error_msg.is_null());
+            let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
+            assert!(
+                msg.contains("needs VEF protocol"),
+                "unexpected message: {msg}"
+            );
+            free_registration(reg);
+        }
+    }
+
+    #[test]
+    fn register_accepts_variable_length_type_at_protocol_5() {
+        let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
+        let types = [varlen_type()];
+        unsafe {
+            let reg = register(&raw const arg, &[], &types, &[]);
+            assert!((*reg).error_msg.is_null());
+            assert_eq!((*reg).protocol, vef_protocol_t_VEF_PROTOCOL_5);
+            let ty = &**(*reg).types;
+            assert!(ty.variable_length);
+            assert_eq!(ty.max_persisted_length, 16);
             free_registration(reg);
         }
     }
