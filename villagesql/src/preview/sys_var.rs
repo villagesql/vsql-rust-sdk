@@ -56,7 +56,9 @@ pub enum SysVarSpec {
         default: bool,
         /// Called after the value changes, or `None` to ignore changes.
         on_change: vef_sys_var_on_change_func_t,
-        /// Hide from SQL users without `SENSITIVE_VARIABLES_OBSERVER`.
+        /// Mark as SENSITIVE: hidden from SQL users without
+        /// `SENSITIVE_VARIABLES_OBSERVER`, and encrypted by `SET PERSIST` when
+        /// a keyring is loaded. Extension code can still read and set it.
         sensitive: bool,
     },
     /// An integer variable, constrained to a range the server enforces.
@@ -73,7 +75,9 @@ pub enum SysVarSpec {
         max: i64,
         /// Called after the value changes, or `None` to ignore changes.
         on_change: vef_sys_var_on_change_func_t,
-        /// Hide from SQL users without `SENSITIVE_VARIABLES_OBSERVER`.
+        /// Mark as SENSITIVE: hidden from SQL users without
+        /// `SENSITIVE_VARIABLES_OBSERVER`, and encrypted by `SET PERSIST` when
+        /// a keyring is loaded. Extension code can still read and set it.
         sensitive: bool,
     },
     /// A string variable.
@@ -86,7 +90,9 @@ pub enum SysVarSpec {
         default: &'static CStr,
         /// Called after the value changes, or `None` to ignore changes.
         on_change: vef_sys_var_on_change_func_t,
-        /// Hide from SQL users without `SENSITIVE_VARIABLES_OBSERVER`.
+        /// Mark as SENSITIVE: hidden from SQL users without
+        /// `SENSITIVE_VARIABLES_OBSERVER`, and encrypted by `SET PERSIST` when
+        /// a keyring is loaded. Extension code can still read and set it.
         sensitive: bool,
     },
 }
