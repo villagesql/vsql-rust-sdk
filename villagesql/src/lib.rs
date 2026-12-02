@@ -629,6 +629,10 @@ pub struct FuncSettings {
     pub buffer_size: usize,
     /// Whether the same arguments always give the same answer.
     pub deterministic: bool,
+    /// Longest STRING result the function can return, in characters. The
+    /// server sizes a stored result column to this, so a long result isn't
+    /// truncated. `0` leaves it undeclared. Setting it needs VEF protocol 5.
+    pub max_result_length: usize,
 }
 
 impl FuncSettings {
@@ -636,6 +640,7 @@ impl FuncSettings {
     pub const DEFAULT: Self = Self {
         buffer_size: 0,
         deterministic: false,
+        max_result_length: 0,
     };
 }
 
@@ -698,9 +703,12 @@ const MIN_PROTOCOL: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_3;
 
 impl FuncDescriptor {
     /// The lowest protocol the server must support to run this function.
-    #[expect(clippy::unused_self)]
     fn required_protocol(&self) -> vef_protocol_t {
-        MIN_PROTOCOL
+        if self.settings.max_result_length > 0 {
+            vef_protocol_t_VEF_PROTOCOL_5
+        } else {
+            MIN_PROTOCOL
+        }
     }
 }
 
@@ -1444,7 +1452,7 @@ unsafe fn build_func_ptr(d: &FuncDescriptor, protocol: vef_protocol_t) -> *mut v
         deterministic: d.settings.deterministic,
         clear: d.clear,
         accumulate: d.accumulate,
-        max_result_length: 0,
+        max_result_length: d.settings.max_result_length,
         bind_and_check_types: None,
     }))
 }
@@ -1530,7 +1538,24 @@ pub unsafe fn build_registration(
     }))
 }
 
-/// Build the registration, then mark it failed if the server's protocol is too old.
+/// The first function whose settings don't fit its signature, as an error message.
+fn check_func_settings(funcs: &[FuncDescriptor]) -> Option<String> {
+    funcs.iter().find_map(|f| {
+        if f.settings.max_result_length > 0 && f.returns != Type::String {
+            // SAFETY: `sql_name` is a NUL-terminated `'static` string, per the
+            // `FuncDescriptor` contract.
+            let name = unsafe { std::ffi::CStr::from_ptr(f.sql_name) }.to_string_lossy();
+            Some(format!(
+                "function {name}: max_result_length is only allowed on a STRING return"
+            ))
+        } else {
+            None
+        }
+    })
+}
+
+/// Build the registration, then mark it failed if the function's settings don't
+/// fit its signature or the server's protocol is too old.
 ///
 /// # Safety
 /// `arg` must be null or point to a valid `vef_register_arg_t`. The descriptors
@@ -1543,6 +1568,10 @@ pub unsafe fn register(
     caps: &[RequiredCapability],
 ) -> *mut vef_registration_t {
     let reg = build_registration(funcs, types, caps);
+    if let Some(msg) = check_func_settings(funcs) {
+        (*reg).error_msg = std::ffi::CString::new(msg).unwrap_or_default().into_raw();
+        return reg;
+    }
     if let Some(arg) = arg.as_ref() {
         let required = (*reg).protocol;
         if arg.protocol < required {
@@ -1802,6 +1831,7 @@ macro_rules! __func_settings {
 /// |---|---|---|
 /// | `buffer_size:` | Bytes the server reserves for the result. `0` asks for the server default. | `0` |
 /// | `deterministic:` | Whether the same arguments always give the same answer. | `false` |
+/// | `max_result_length:` | Longest STRING result, in characters, so a stored result isn't truncated. Only for a STRING return; needs VEF protocol 5. | `0` |
 ///
 /// # State keys
 ///
@@ -2023,8 +2053,8 @@ macro_rules! func {
 /// # let _ = d;
 /// ```
 ///
-/// Any combination of `buffer_size:` and `deterministic:` may follow, meaning the
-/// same as in [`func!`]:
+/// Any combination of `buffer_size:`, `deterministic:`, and `max_result_length:`
+/// may follow, meaning the same as in [`func!`]:
 ///
 /// ```no_run
 /// # use villagesql::{InValue, VdfReturn};
@@ -2127,8 +2157,8 @@ macro_rules! agg_func {
 /// | `prerun:` alone | The function validates its arguments but keeps nothing between rows |
 /// | Neither | The function accepts whatever it is given |
 ///
-/// Any form may end with any combination of `buffer_size:` and `deterministic:`,
-/// meaning the same as in [`func!`].
+/// Any form may end with any combination of `buffer_size:`, `deterministic:`, and
+/// `max_result_length:`, meaning the same as in [`func!`].
 ///
 /// With `state:`, the row function takes `fn(&mut T, &[InValue]) -> VdfReturn`.
 /// Without it, `fn(&[InValue]) -> VdfReturn`. A `state:` form may also name
@@ -3542,6 +3572,67 @@ mod tests {
             let ty = &**(*reg).types;
             assert!(ty.variable_length);
             assert_eq!(ty.max_persisted_length, 16);
+            free_registration(reg);
+        }
+    }
+
+    fn echo(_args: &[InValue]) -> VdfReturn {
+        VdfReturn::null()
+    }
+
+    /// A STRING function that declares `max_result_length: 64`.
+    #[allow(clippy::ptr_as_ptr)]
+    fn long_string_func() -> FuncDescriptor {
+        crate::func!(echo, "echo", [] -> Type::String, max_result_length: 64)
+    }
+
+    #[test]
+    fn register_rejects_max_result_length_below_protocol_5() {
+        let arg = register_arg(MIN_PROTOCOL);
+        let funcs = [long_string_func()];
+        unsafe {
+            let reg = register(&raw const arg, &funcs, &[], &[]);
+            assert!(!(*reg).error_msg.is_null());
+            let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
+            assert!(
+                msg.contains("needs VEF protocol"),
+                "unexpected message: {msg}"
+            );
+            free_registration(reg);
+        }
+    }
+
+    #[test]
+    fn register_accepts_max_result_length_at_protocol_5() {
+        let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
+        let funcs = [long_string_func()];
+        unsafe {
+            let reg = register(&raw const arg, &funcs, &[], &[]);
+            assert!((*reg).error_msg.is_null());
+            assert_eq!((*reg).protocol, vef_protocol_t_VEF_PROTOCOL_5);
+            let f = &**(*reg).funcs;
+            assert_eq!(f.max_result_length, 64);
+            free_registration(reg);
+        }
+    }
+
+    #[test]
+    fn register_rejects_max_result_length_on_non_string_return() {
+        // A P3 server, so this also checks the settings error wins over the
+        // protocol error.
+        let arg = register_arg(MIN_PROTOCOL);
+        #[allow(clippy::ptr_as_ptr)]
+        let funcs = [crate::func!(echo, "count", [] -> Type::Int, max_result_length: 64)];
+        unsafe {
+            let reg = register(&raw const arg, &funcs, &[], &[]);
+            assert!(!(*reg).error_msg.is_null());
+            let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
+            assert!(
+                msg.contains(
+                    "function count: max_result_length is only allowed on a STRING return"
+                ),
+                "unexpected message: {msg}"
+            );
             free_registration(reg);
         }
     }

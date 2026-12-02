@@ -1,0 +1,7 @@
+{
+  "name": "vsql_max_result_length",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: a STRING function that declares its maximum result length",
+  "author": "VillageSQL Community",
+  "license": "GPL-2.0"
+}

@@ -1,0 +1,46 @@
+INSTALL EXTENSION vsql_max_result_length;
+# Declaring max_result_length makes the extension register at protocol 5
+SELECT NEGOTIATED_PROTOCOL
+FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION
+WHERE EXTENSION_NAME = 'vsql_max_result_length';
+NEGOTIATED_PROTOCOL
+5
+# Declared: the stored column is big enough for 1000 characters, so the full result fits
+CREATE TABLE t1 as SELECT repeat10('abc') AS v;
+SHOW CREATE TABLE t1;
+Table	Create Table
+t1	CREATE TABLE `t1` (
+  `v` text CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+SELECT CHAR_LENGTH(v) AS len, v FROM t1;
+len	v
+30	abcabcabcabcabcabcabcabcabcabc
+# Undeclared: the stored column is sized from the argument width instead
+CREATE TABLE t2 AS SELECT repeat10_undeclared('abc') AS v LIMIT 0;
+SHOW CREATE TABLE t2;
+Table	Create Table
+t2	CREATE TABLE `t2` (
+  `v` varchar(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+# GROUP BY stores the declared result in a temp table without truncating it
+SELECT repeat10(s) AS v, COUNT(*) AS n
+FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
+GROUP BY v ORDER BY v;
+v	n
+abababababababababab	2
+cdcdcdcdcdcdcdcdcdcd	1
+# Undeclared: the same GROUP BY truncates the result to the argument width
+SELECT repeat10_undeclared(s) AS v, COUNT(*) AS n
+FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
+GROUP BY v ORDER BY v;
+v	n
+abababab	2
+cdcdcdcd	1
+# Arguments over 100 characters return NULL with a warning
+SELECT repeat10(REPEAT('a', 101)) IS NULL AS is_null;
+is_null
+1
+Warnings:
+Warning	3200	VDF error in function 'repeat10': argument must be at most 100 characters
+DROP TABLE t1, t2;
+UNINSTALL EXTENSION vsql_max_result_length;

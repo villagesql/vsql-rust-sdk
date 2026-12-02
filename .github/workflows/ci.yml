@@ -147,6 +147,8 @@ jobs:
             dir: examples/vsql_call_index
           - name: vsql_keyring
             dir: examples/vsql_keyring
+          - name: vsql_max_result_length
+            dir: examples/vsql_max_result_length
           - name: vsql_ping
             dir: examples/vsql_ping
           - name: vsql_postrun_order
