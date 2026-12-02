@@ -22,5 +22,13 @@ SELECT repeat10(s) AS v, COUNT(*) AS n
 FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
 GROUP BY v ORDER BY v;
 
+--echo # Undeclared: the same GROUP BY truncates the result to the argument width
+SELECT repeat10_undeclared(s) AS v, COUNT(*) AS n
+FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
+GROUP BY v ORDER BY v;
+
+--echo # Arguments over 100 characters return NULL with a warning
+SELECT repeat10(REPEAT('a', 101)) IS NULL AS is_null;
+
 DROP TABLE t1, t2;
 UNINSTALL EXTENSION vsql_max_result_length;

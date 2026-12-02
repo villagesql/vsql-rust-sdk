@@ -29,5 +29,18 @@ GROUP BY v ORDER BY v;
 v	n
 abababababababababab	2
 cdcdcdcdcdcdcdcdcdcd	1
+# Undeclared: the same GROUP BY truncates the result to the argument width
+SELECT repeat10_undeclared(s) AS v, COUNT(*) AS n
+FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
+GROUP BY v ORDER BY v;
+v	n
+abababab	2
+cdcdcdcd	1
+# Arguments over 100 characters return NULL with a warning
+SELECT repeat10(REPEAT('a', 101)) IS NULL AS is_null;
+is_null
+1
+Warnings:
+Warning	3200	VDF error in function 'repeat10': argument must be at most 100 characters
 DROP TABLE t1, t2;
 UNINSTALL EXTENSION vsql_max_result_length;

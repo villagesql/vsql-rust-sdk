@@ -22,6 +22,9 @@ const MAX_INPUT: usize = 100;
 /// SQL: `repeat10(s STRING) -> STRING`: `s` repeated ten times.
 fn repeat10_impl(args: &[InValue]) -> VdfReturn {
     match args.first() {
+        Some(InValue::String(s)) if s.chars().count() > MAX_INPUT => {
+            VdfReturn::warning(format!("argument must be at most {MAX_INPUT} characters"))
+        }
         Some(InValue::String(s)) => VdfReturn::string(s.repeat(REPEATS)),
         _ => VdfReturn::null(),
     }
