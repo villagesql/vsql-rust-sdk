@@ -156,10 +156,13 @@ SELECT sdk_len_sum(s) FROM (VALUES ROW('ab'), ROW(_binary 0xff), ROW('cd')) AS t
 --echo # Error: also rejected when the server infers type parameters from a constant
 --error ER_CANNOT_CONVERT_STRING
 SELECT padint::from_string(_binary 0xff);
---echo # Error: a binary value can't go into a custom-type column (the SDK has no from_binary yet)
+--echo # Error: a _binary string is text, and text into a custom-type column must be valid UTF-8
 CREATE TABLE pbad (p sdk_coverage.padint(5));
---error ER_VILLAGESQL_GENERIC_ERROR
+--error ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
 INSERT INTO pbad VALUES (_binary 0xff);
+--echo # Error: a hex literal is a binary value, and the SDK has no from_binary yet
+--error ER_VILLAGESQL_GENERIC_ERROR
+INSERT INTO pbad VALUES (0x3432);
 DROP TABLE pbad;
 
 UNINSTALL EXTENSION sdk_coverage;
