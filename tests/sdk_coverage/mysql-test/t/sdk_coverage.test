@@ -143,22 +143,22 @@ SELECT tvector::resolve_params('dimension=abc');
 --error ER_UDF_ERROR
 SELECT tvector::resolve_params('dimension=3,type=int');
 
---echo # A STRING argument that isn't valid UTF-8 is rejected, not trusted
+--echo # Error: bytes that aren't valid text are rejected by the server before the function runs
+--error ER_CANNOT_CONVERT_STRING
 SELECT counter::from_string(_binary 0xff);
---error ER_UDF_ERROR
+--error ER_CANNOT_CONVERT_STRING
 SELECT padint::resolve_params(_binary 0xff);
---echo # (an aggregate's accumulate reports it too)
+--echo # Aggregate: valid multi-byte text is accepted ('ab' + 'cé' = 2 + 3 bytes = 5)
 SELECT sdk_len_sum(s) FROM (VALUES ROW('ab'), ROW('cé')) AS t(s);
---error ER_UDF_ERROR
+--echo # Error: one bad row fails the whole aggregate
+--error ER_CANNOT_CONVERT_STRING
 SELECT sdk_len_sum(s) FROM (VALUES ROW('ab'), ROW(_binary 0xff), ROW('cd')) AS t(s);
---echo # (a constant goes through the server's params-inference path)
---error ER_VILLAGESQL_GENERIC_ERROR
+--echo # Error: also rejected when the server infers type parameters from a constant
+--error ER_CANNOT_CONVERT_STRING
 SELECT padint::from_string(_binary 0xff);
---echo # (a typed column encodes through the type's from_string and reports a bad value)
+--echo # Error: a binary value can't go into a custom-type column (the SDK has no from_binary yet)
 CREATE TABLE pbad (p sdk_coverage.padint(5));
-# Older servers show the value as '\xFF', newer ones as '0xFF'.
---replace_regex /'.xFF'/'0xFF'/
---error ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+--error ER_VILLAGESQL_GENERIC_ERROR
 INSERT INTO pbad VALUES (_binary 0xff);
 DROP TABLE pbad;
 
