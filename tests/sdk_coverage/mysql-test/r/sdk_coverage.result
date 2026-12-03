@@ -224,21 +224,22 @@ SELECT tvector::resolve_params('dimension=abc');
 ERROR HY000: VDF error in function 'tvector::resolve_params': tvector: bad dimension: invalid digit found in string
 SELECT tvector::resolve_params('dimension=3,type=int');
 ERROR HY000: VDF error in function 'tvector::resolve_params': tvector: type must be 'float' or 'double', got "int"
-# A STRING argument that can't convert to utf8mb4 is rejected by the server before the function runs
+# Error: bytes that aren't valid text are rejected by the server before the function runs
 SELECT counter::from_string(_binary 0xff);
 ERROR HY000: Cannot convert string '\xFF' from binary to utf8mb4
 SELECT padint::resolve_params(_binary 0xff);
 ERROR HY000: Cannot convert string '\xFF' from binary to utf8mb4
-# (an aggregate's accumulate too)
+# Aggregate: valid multi-byte text is accepted ('ab' + 'cé' = 2 + 3 bytes = 5)
 SELECT sdk_len_sum(s) FROM (VALUES ROW('ab'), ROW('cé')) AS t(s);
 sdk_len_sum(s)
 5
+# Error: one bad row fails the whole aggregate
 SELECT sdk_len_sum(s) FROM (VALUES ROW('ab'), ROW(_binary 0xff), ROW('cd')) AS t(s);
 ERROR HY000: Cannot convert string '\xFF' from binary to utf8mb4
-# (a constant on the params-inference path too)
+# Error: also rejected when the server infers type parameters from a constant
 SELECT padint::from_string(_binary 0xff);
 ERROR HY000: Cannot convert string '\xFF' from binary to utf8mb4
-# (a binary value into a typed column is refused: the type declares no from_binary)
+# Error: a binary value can't go into a custom-type column (the SDK has no from_binary yet)
 CREATE TABLE pbad (p sdk_coverage.padint(5));
 INSERT INTO pbad VALUES (_binary 0xff);
 ERROR HY000: Type 'sdk_coverage.padint(5)' has no binary form; pass the value as a character string
