@@ -164,9 +164,9 @@ impl Type {
 /// A single input value delivered to a VDF for one row.
 ///
 /// Always check for [`InValue::Null`] before attempting to read the inner value.
-/// For custom types the binary persisted bytes are exposed as
-/// [`InValue::Custom`]. If it's a custom type with parameters, then the binary
-/// persisted bytes and parameters are exposed as [`InValue::CustomWithParams`].
+/// For custom types the persisted bytes are exposed as [`InValue::Custom`]. If
+/// it's a custom type with parameters, then the persisted bytes and parameters
+/// are exposed as [`InValue::CustomWithParams`].
 #[derive(Debug)]
 pub enum InValue<'a> {
     /// SQL NULL. Check for this before reading any other variant.
@@ -182,7 +182,7 @@ pub enum InValue<'a> {
     /// A custom-type argument: its raw persisted bytes plus the type parameters
     /// the column was declared with.
     CustomWithParams {
-        /// The value in its persisted binary form, exactly as stored.
+        /// The value in its persisted form, exactly as stored.
         bytes: &'a [u8],
         /// The parameters the column was declared with, such as `dimension=768`.
         params: TypeParams<'a>,
@@ -479,8 +479,8 @@ pub enum VdfReturn {
     Real(f64),
     /// An integer value.
     Int(i64),
-    /// Raw binary bytes for a custom-type return value (persisted format).
-    Binary(Vec<u8>),
+    /// A custom-type value, in that type's persisted form.
+    Custom(Vec<u8>),
     /// Row-level warning: execution continues, NULL is returned for this row.
     Warning(std::string::String),
     /// Fatal error: statement execution is aborted.
@@ -516,8 +516,8 @@ impl VdfReturn {
     /// Return raw bytes for a custom type, in that type's persisted form. This is
     /// what an `encode` function produces.
     #[must_use]
-    pub fn binary(v: Vec<u8>) -> Self {
-        Self::Binary(v)
+    pub fn custom(v: Vec<u8>) -> Self {
+        Self::Custom(v)
     }
 
     /// Reject this row without stopping the query. The row's value becomes NULL, the
@@ -651,7 +651,7 @@ impl FuncSettings {
 pub struct TypeDescriptor {
     /// The name SQL uses for this type, NUL-terminated.
     pub sql_name: *const c_char,
-    /// Fixed binary size in bytes for persisted storage.
+    /// Fixed size in bytes for persisted storage.
     pub persisted_length: i64,
     /// Upper bound on the string representation length (for decode output).
     pub max_decode_buffer_length: i64,
@@ -1227,7 +1227,7 @@ pub unsafe fn dispatch_from_string_typed<P>(
         }
     };
 
-    // The server attaches any params it already knows to the binary result slot.
+    // The server attaches any params it already knows to the custom result slot.
     // A non-empty set means the value came from a typed column. An empty set
     // (count == 0) means it's a bare constant whose params we must infer.
     let input = &result.__bindgen_anon_1.__bindgen_anon_2.type_params;
@@ -1248,7 +1248,7 @@ pub unsafe fn dispatch_from_string_typed<P>(
     if result.type_ != vef_return_value_type_t_VEF_RESULT_ERROR {
         let panic_result2 = std::panic::catch_unwind(AssertUnwindSafe(|| {
             let ret = match encode(s, &mut maybe) {
-                Ok(bytes) => VdfReturn::Binary(bytes),
+                Ok(bytes) => VdfReturn::Custom(bytes),
                 Err(e) => VdfReturn::warning(e),
             };
             write_result(ret, result);
@@ -1294,7 +1294,7 @@ pub unsafe fn dispatch_intrinsic_default_typed<P>(
     let result = &mut *result;
 
     let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        // The type params ride on the (binary) result slot, as with from_string.
+        // The type params ride on the custom result slot, as with from_string.
         let params = {
             let raw = &result.__bindgen_anon_1.__bindgen_anon_2.type_params;
             parse(Params::parse(&canonical_key(TypeParams { raw })))
@@ -1385,7 +1385,7 @@ unsafe fn write_result(ret: VdfReturn, result: &mut vef_vdf_result_t) {
             result.type_ = vef_return_value_type_t_VEF_RESULT_VALUE;
             result.__bindgen_anon_1.int_value = v;
         }
-        VdfReturn::Binary(bytes) => {
+        VdfReturn::Custom(bytes) => {
             let anon = &result.__bindgen_anon_1.__bindgen_anon_2;
             let (buf, max) = (anon.bin_buf, anon.max_bin_len);
             write_bytes_or_error(&bytes, buf, max, result);
@@ -2412,7 +2412,7 @@ macro_rules! __vsql_type_vdfs {
                 match args.get(0) {
                     // An `Err` is a bad value; see dispatch_from_string_typed.
                     Some($crate::InValue::String(s)) => match $enc_fn(s) {
-                        Ok(bytes) => $crate::VdfReturn::Binary(bytes),
+                        Ok(bytes) => $crate::VdfReturn::Custom(bytes),
                         Err(e) => $crate::VdfReturn::warning(e),
                     },
                     Some($crate::InValue::Null) | None => $crate::VdfReturn::null(),
