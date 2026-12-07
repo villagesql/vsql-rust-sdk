@@ -827,6 +827,12 @@ impl ArgType<'_> {
         self.inner.id == villagesql_sys::vef_type_id_VEF_TYPE_INT
     }
 
+    /// True if this argument is BINARY: raw bytes, never converted.
+    #[must_use]
+    pub fn is_binary(&self) -> bool {
+        self.inner.id == villagesql_sys::vef_type_id_VEF_TYPE_BINARY
+    }
+
     /// True if this argument is a custom type. Use [`ArgType::custom_name`] to find
     /// out which one.
     #[must_use]
