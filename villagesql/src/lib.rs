@@ -1511,6 +1511,7 @@ pub unsafe fn build_registration(
             variable_length: t.descriptor.variable_length,
             from_binary_vdf_name: std::ptr::null(),
             to_binary_vdf_name: std::ptr::null(),
+            collect_aggregate_vdf_name: std::ptr::null(),
         })));
     }
     let type_count = u32::try_from(type_ptrs.len()).expect("type count exceeds u32");
