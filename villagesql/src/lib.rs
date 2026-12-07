@@ -117,7 +117,7 @@ pub enum Type {
     /// SQL integer, delivered as [`InValue::Int`].
     Int,
     /// SQL binary: raw bytes, never converted from a character set. Delivered as
-    /// [`InValue::Binary`].Needs VEF protocol 5 or greater.
+    /// [`InValue::Binary`]. Needs VEF protocol 5 or greater.
     Binary,
     /// A custom type registered by this extension. The pointer must be a
     /// null-terminated UTF-8 string with `'static` lifetime. Use [`custom!`].
@@ -490,6 +490,12 @@ pub enum VdfReturn {
     Real(f64),
     /// An integer value.
     Int(i64),
+    /// A BINARY value: raw bytes, returned with the binary charset.
+    ///
+    /// Before BINARY existed, this variant returned a custom type. That code
+    /// still works (the two result slots share a layout), but new code should
+    /// use [`VdfReturn::Custom`] for custom types.
+    Binary(Vec<u8>),
     /// A custom-type value, in that type's persisted form.
     Custom(Vec<u8>),
     /// Row-level warning: execution continues, NULL is returned for this row.
@@ -529,6 +535,15 @@ impl VdfReturn {
     #[must_use]
     pub fn custom(v: Vec<u8>) -> Self {
         Self::Custom(v)
+    }
+
+    /// Return raw bytes as SQL BINARY. Like [`VdfReturn::string`], they must fit
+    /// the result buffer (`buffer_size:` in [`func!`]). A longer value fails the
+    /// statement rather than being truncated. Older code used this for custom
+    /// types. That still works, but prefer [`VdfReturn::custom`] there.
+    #[must_use]
+    pub fn binary(v: Vec<u8>) -> Self {
+        Self::Binary(v)
     }
 
     /// Reject this row without stopping the query. The row's value becomes NULL, the
@@ -1392,6 +1407,22 @@ unsafe fn write_bytes_or_error(
     }
 }
 
+// A custom-type result (`bin_buf`) and a BINARY result (`binary_buf`) share one
+// layout in the result union. Code written before BINARY existed returns a custom
+// type through `VdfReturn::Binary`, so that code relies on this. Fail the build if
+// a future ABI ever separates them. If this fails, route VdfReturn::Binary by the
+// function's declared return type.
+const _: () = {
+    use std::mem::offset_of;
+    use villagesql_sys::{
+        vef_vdf_result_t__bindgen_ty_1__bindgen_ty_2 as CustomSlot,
+        vef_vdf_result_t__bindgen_ty_1__bindgen_ty_3 as BinarySlot,
+    };
+    assert!(offset_of!(CustomSlot, bin_buf) == offset_of!(BinarySlot, binary_buf));
+    assert!(offset_of!(CustomSlot, max_bin_len) == offset_of!(BinarySlot, max_binary_len));
+    assert!(offset_of!(CustomSlot, alt_bin_buf) == offset_of!(BinarySlot, alt_binary_buf));
+};
+
 unsafe fn write_result(ret: VdfReturn, result: &mut vef_vdf_result_t) {
     match ret {
         VdfReturn::Null => {
@@ -1409,6 +1440,11 @@ unsafe fn write_result(ret: VdfReturn, result: &mut vef_vdf_result_t) {
         VdfReturn::Int(v) => {
             result.type_ = vef_return_value_type_t_VEF_RESULT_VALUE;
             result.__bindgen_anon_1.int_value = v;
+        }
+        VdfReturn::Binary(bytes) => {
+            let anon = &result.__bindgen_anon_1.__bindgen_anon_3;
+            let (buf, max) = (anon.binary_buf, anon.max_binary_len);
+            write_bytes_or_error(&bytes, buf, max, result);
         }
         VdfReturn::Custom(bytes) => {
             let anon = &result.__bindgen_anon_1.__bindgen_anon_2;
@@ -3734,5 +3770,21 @@ mod tests {
             assert_eq!((*reg).protocol, TARGET_PROTOCOL);
             free_registration(reg);
         }
+    }
+
+    // Code from before BINARY existed returns a custom type with
+    // `VdfReturn::Binary`. It must still land in the custom slot.
+    #[test]
+    fn binary_return_still_fills_a_custom_result() {
+        let mut buf = [0u8; 8];
+        let mut err = [0 as std::ffi::c_char; VEF_MAX_ERROR_LEN as usize];
+        let mut result: vef_vdf_result_t = unsafe { std::mem::zeroed() };
+        result.error_msg = err.as_mut_ptr();
+        result.__bindgen_anon_1.__bindgen_anon_2.bin_buf = buf.as_mut_ptr();
+        result.__bindgen_anon_1.__bindgen_anon_2.max_bin_len = buf.len();
+        unsafe { write_result(VdfReturn::Binary(vec![1, 2, 3]), &mut result) };
+        assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_VALUE);
+        assert_eq!(result.actual_len, 3);
+        assert_eq!(buf[..3], [1, 2, 3]);
     }
 }
