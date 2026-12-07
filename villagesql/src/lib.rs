@@ -116,8 +116,8 @@ pub enum Type {
     Real,
     /// SQL integer, delivered as [`InValue::Int`].
     Int,
-    /// SQL binary: raw bytes, never converted from a character set.
-    /// Needs VEF protocol 5 or greater.
+    /// SQL binary: raw bytes, never converted from a character set. Delivered as
+    /// [`InValue::Binary`].Needs VEF protocol 5 or greater.
     Binary,
     /// A custom type registered by this extension. The pointer must be a
     /// null-terminated UTF-8 string with `'static` lifetime. Use [`custom!`].
@@ -185,6 +185,9 @@ pub enum InValue<'a> {
     Real(f64),
     /// An integer argument.
     Int(i64),
+    /// A BINARY argument: the bytes exactly as the caller supplied them, never
+    /// converted. Borrowed from the server's buffer for this row.
+    Binary(&'a [u8]),
     /// A custom-type argument: just its raw persisted bytes.
     Custom(&'a [u8]),
     /// A custom-type argument: its raw persisted bytes plus the type parameters
@@ -928,6 +931,15 @@ unsafe fn read_in_values(args: &vef_vdf_args_t) -> Result<Vec<InValue<'_>>, Stri
             }
             t if t == vef_type_id_VEF_TYPE_REAL => InValue::Real(v.__bindgen_anon_1.real_value),
             t if t == vef_type_id_VEF_TYPE_INT => InValue::Int(v.__bindgen_anon_1.int_value),
+            t if t == vef_type_id_VEF_TYPE_BINARY => {
+                let anon = &v.__bindgen_anon_1.__bindgen_anon_3;
+                let bytes = if anon.binary_len == 0 {
+                    &[][..]
+                } else {
+                    std::slice::from_raw_parts(anon.binary_value, anon.binary_len)
+                };
+                InValue::Binary(bytes)
+            }
             t if t == vef_type_id_VEF_TYPE_CUSTOM => {
                 let anon = &v.__bindgen_anon_1.__bindgen_anon_2;
                 let bytes = std::slice::from_raw_parts(anon.bin_value, anon.bin_len);
