@@ -95,9 +95,9 @@ use villagesql_sys::{
     vef_required_capability_t, vef_return_value_type_t_VEF_RESULT_ERROR,
     vef_return_value_type_t_VEF_RESULT_NULL, vef_return_value_type_t_VEF_RESULT_VALUE,
     vef_return_value_type_t_VEF_RESULT_WARNING, vef_signature_t, vef_type_desc_t,
-    vef_type_id_VEF_TYPE_CUSTOM, vef_type_id_VEF_TYPE_INT, vef_type_id_VEF_TYPE_REAL,
-    vef_type_id_VEF_TYPE_STRING, vef_type_params_t, vef_type_t, vef_vdf_args_t, vef_vdf_result_t,
-    VEF_MAX_ERROR_LEN,
+    vef_type_id_VEF_TYPE_BINARY, vef_type_id_VEF_TYPE_CUSTOM, vef_type_id_VEF_TYPE_INT,
+    vef_type_id_VEF_TYPE_REAL, vef_type_id_VEF_TYPE_STRING, vef_type_params_t, vef_type_t,
+    vef_vdf_args_t, vef_vdf_result_t, VEF_MAX_ERROR_LEN,
 };
 
 use crate::preview::RequiredCapability;
@@ -116,6 +116,9 @@ pub enum Type {
     Real,
     /// SQL integer, delivered as [`InValue::Int`].
     Int,
+    /// SQL binary: raw bytes, never converted from a character set.
+    /// Needs VEF protocol 5 or greater.
+    Binary,
     /// A custom type registered by this extension. The pointer must be a
     /// null-terminated UTF-8 string with `'static` lifetime. Use [`custom!`].
     Custom(*const c_char),
@@ -128,9 +131,10 @@ unsafe impl Sync for Type {}
 impl PartialEq for Type {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Type::String, Type::String) | (Type::Real, Type::Real) | (Type::Int, Type::Int) => {
-                true
-            }
+            (Type::String, Type::String)
+            | (Type::Real, Type::Real)
+            | (Type::Int, Type::Int)
+            | (Type::Binary, Type::Binary) => true,
             (Type::Custom(a), Type::Custom(b)) => a == b,
             _ => false,
         }
@@ -151,6 +155,10 @@ impl Type {
             },
             Type::Int => vef_type_t {
                 id: vef_type_id_VEF_TYPE_INT,
+                custom_type: std::ptr::null(),
+            },
+            Type::Binary => vef_type_t {
+                id: vef_type_id_VEF_TYPE_BINARY,
                 custom_type: std::ptr::null(),
             },
             Type::Custom(name) => vef_type_t {
@@ -708,11 +716,16 @@ const TARGET_PROTOCOL: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_5;
 impl FuncDescriptor {
     /// The lowest protocol the server must support to run this function.
     fn required_protocol(&self) -> vef_protocol_t {
-        if self.settings.max_result_length > 0 {
+        if self.settings.max_result_length > 0 || self.uses_binary() {
             vef_protocol_t_VEF_PROTOCOL_5
         } else {
             MIN_PROTOCOL
         }
+    }
+
+    /// True if any parameter or the return is BINARY, which exists from protocol 5.
+    fn uses_binary(&self) -> bool {
+        self.returns == Type::Binary || self.params.contains(&Type::Binary)
     }
 }
 
@@ -3631,6 +3644,17 @@ mod tests {
 
     fn echo(_args: &[InValue]) -> VdfReturn {
         VdfReturn::null()
+    }
+
+    #[test]
+    #[allow(clippy::ptr_as_ptr)]
+    fn binary_param_or_return_needs_protocol_5() {
+        let param = crate::func!(echo, "p", [Type::Binary] -> Type::Int);
+        let ret = crate::func!(echo, "r", [] -> Type::Binary);
+        let neither = crate::func!(echo, "n", [Type::String] -> Type::String);
+        assert_eq!(param.required_protocol(), vef_protocol_t_VEF_PROTOCOL_5);
+        assert_eq!(ret.required_protocol(), vef_protocol_t_VEF_PROTOCOL_5);
+        assert_eq!(neither.required_protocol(), MIN_PROTOCOL);
     }
 
     /// A STRING function that declares `max_result_length: 64`.
