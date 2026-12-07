@@ -655,9 +655,10 @@ pub struct FuncSettings {
     pub buffer_size: usize,
     /// Whether the same arguments always give the same answer.
     pub deterministic: bool,
-    /// Longest STRING result the function can return, in characters. The
-    /// server sizes a stored result column to this, so a long result isn't
-    /// truncated. `0` leaves it undeclared. Setting it needs VEF protocol 5.
+    /// Longest result the function can return: in characters for STRING, in
+    /// bytes for BINARY. The server sizes a stored result column to this, so a
+    /// long result isn't truncated. `0` leaves it undeclared. Setting it needs VEF
+    /// protocol 5.
     pub max_result_length: usize,
 }
 
@@ -1618,12 +1619,12 @@ unsafe fn build_registration(
 /// The first function whose settings don't fit its signature, as an error message.
 fn check_func_settings(funcs: &[FuncDescriptor]) -> Option<String> {
     funcs.iter().find_map(|f| {
-        if f.settings.max_result_length > 0 && f.returns != Type::String {
+        if f.settings.max_result_length > 0 && !matches!(f.returns, Type::String | Type::Binary) {
             // SAFETY: `sql_name` is a NUL-terminated `'static` string, per the
             // `FuncDescriptor` contract.
             let name = unsafe { std::ffi::CStr::from_ptr(f.sql_name) }.to_string_lossy();
             Some(format!(
-                "function {name}: max_result_length is only allowed on a STRING return"
+                "function {name}: max_result_length is only allowed on a STRING or BINARY return"
             ))
         } else {
             None
@@ -1920,7 +1921,7 @@ macro_rules! __func_settings {
 /// |---|---|---|
 /// | `buffer_size:` | Bytes the server reserves for the result. `0` asks for the server default. | `0` |
 /// | `deterministic:` | Whether the same arguments always give the same answer. | `false` |
-/// | `max_result_length:` | Longest STRING result, in characters, so a stored result isn't truncated. Only for a STRING return; needs VEF protocol 5. | `0` |
+/// | `max_result_length:` | Longest STRING result in characters, or BINARY result in bytes, so a stored result isn't truncated. Only for a STRING or BINARY return; needs VEF protocol 5. | `0` |
 ///
 /// # State keys
 ///
@@ -3742,6 +3743,20 @@ mod tests {
     }
 
     #[test]
+    fn register_accepts_max_result_length_on_binary_return() {
+        let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
+        #[allow(clippy::ptr_as_ptr)]
+        let funcs = [crate::func!(echo, "bytes", [] -> Type::Binary, max_result_length: 64)];
+        unsafe {
+            let reg = register(&raw const arg, &funcs, &[], &[]);
+            assert!((*reg).error_msg.is_null());
+            let f = &**(*reg).funcs;
+            assert_eq!(f.max_result_length, 64);
+            free_registration(reg);
+        }
+    }
+
+    #[test]
     fn register_rejects_max_result_length_on_non_string_return() {
         // A P3 server, so this also checks the settings error wins over the
         // protocol error.
@@ -3754,7 +3769,7 @@ mod tests {
             let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
             assert!(
                 msg.contains(
-                    "function count: max_result_length is only allowed on a STRING return"
+                    "function count: max_result_length is only allowed on a STRING or BINARY return"
                 ),
                 "unexpected message: {msg}"
             );
