@@ -1099,6 +1099,7 @@ typedef struct {
   //
   // Read only when protocol >= VEF_PROTOCOL_5.
   const char *to_binary_vdf_name;
+
   // OPTIONAL: Name of an aggregate VDF (from this extension's funcs[]) that
   // collects one value per row into a single value of this type. The server
   // uses it for DML ... RETURNING a, b INTO v1, v2 when v1/v2 are variables of
