@@ -42,9 +42,14 @@ fn bin_hex_impl(args: &[InValue]) -> VdfReturn {
     }
 }
 
-/// SQL: `bin_echo(b BINARY) -> BINARY`: `b`, unchanged.
+/// SQL: `bin_echo(b BINARY) -> BINARY`: `b`, unchanged. An argument over
+/// `MAX_ECHO` bytes returns NULL with a warning, so the result always fits the
+/// declared `max_result_length`.
 fn bin_echo_impl(args: &[InValue]) -> VdfReturn {
     match args.first() {
+        Some(InValue::Binary(b)) if b.len() > MAX_ECHO => {
+            VdfReturn::warning(format!("argument must be at most {MAX_ECHO} bytes"))
+        }
         Some(InValue::Binary(b)) => VdfReturn::binary(b.to_vec()),
         _ => VdfReturn::null(),
     }

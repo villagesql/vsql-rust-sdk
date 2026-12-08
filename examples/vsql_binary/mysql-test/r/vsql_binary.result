@@ -64,4 +64,10 @@ SELECT HEX(h) FROM t1;
 HEX(h)
 BA7816BF8F01
 DROP TABLE t1;
+# An argument over 64 bytes returns NULL with a warning
+SELECT bin_echo(REPEAT(x'AB', 65)) IS NULL AS is_null;
+is_null
+1
+Warnings:
+Warning	3200	VDF error in function 'bin_echo': argument must be at most 64 bytes
 UNINSTALL EXTENSION vsql_binary;

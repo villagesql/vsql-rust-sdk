@@ -51,4 +51,7 @@ SHOW CREATE TABLE t1;
 SELECT HEX(h) FROM t1;
 DROP TABLE t1;
 
+--echo # An argument over 64 bytes returns NULL with a warning
+SELECT bin_echo(REPEAT(x'AB', 65)) IS NULL AS is_null;
+
 UNINSTALL EXTENSION vsql_binary;
