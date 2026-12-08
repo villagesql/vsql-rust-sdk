@@ -1276,7 +1276,65 @@ pub unsafe fn dispatch_from_string_typed<P>(
             return;
         }
     };
+    encode_typed(|maybe| encode(s, maybe), parse, to_strings, result);
+}
 
+/// Dispatch a parameterized type's `from_binary`: the encode from its binary
+/// form, including the inference path. As [`dispatch_from_string_typed`],
+/// except that it reads a BINARY argument.
+/// 
+/// # Safety
+/// `args` and `result` must be valid for the duration of the call.
+#[doc(hidden)]
+pub unsafe fn dispatch_from_binary_typed<P>(
+    from_binary: fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>,
+    parse: fn(Params) -> P,
+    to_strings: fn(&P) -> Vec<(String, String)>,
+    args: *mut vef_vdf_args_t,
+    result: *mut vef_vdf_result_t,
+) {
+    let result = &mut *result;
+
+    // The sole BINARY argument. A NULL or missing argument yields a NULL
+    // result. Anything else is a usage error.
+    let in_values = match read_in_values(&*args) {
+         Ok(v) => v,
+        Err(msg) => {
+            write_result(VdfReturn::error(msg), result);
+            return;
+        }
+    };
+    let b: &[u8] = match in_values.first() {
+        Some(InValue::Binary(b)) => b,
+        Some(InValue::Null) | None => {
+            write_result(VdfReturn::null(), result);
+            return;
+        }
+        _ => {
+            write_result(
+                VdfReturn::error("from_binary: expected BINARY argument"),
+                result,
+            );
+            return;
+        }
+    };
+    encode_typed(|maybe| from_binary(b, maybe), parse, to_strings, result);
+}
+
+
+/// The part of a parameterized type's encode shared by `from_string` and
+/// `from_binary`: build a [`MaybeParams<P>`] from the params the server attached
+/// (present iff `count > 0`), run `encode` on it, write the result, and on the
+/// inference path publish the inferred params back via `out_type_params`.
+/// 
+/// # Safety
+/// `result` must be valid for the duration of the call.
+unsafe fn encode_typed<P>(
+    encode: impl FnOnce(&mut MaybeParams<P>) -> Result<Vec<u8>, String>,
+    parse: fn(Params) -> P,
+    to_strings: fn(&P) -> Vec<(String, String)>,
+    result: &mut vef_vdf_result_t,
+) {
     // The server attaches any params it already knows to the custom result slot.
     // A non-empty set means the value came from a typed column. An empty set
     // (count == 0) means it's a bare constant whose params we must infer.
@@ -1297,7 +1355,7 @@ pub unsafe fn dispatch_from_string_typed<P>(
     // which strict mode promotes to an error.
     if result.type_ != vef_return_value_type_t_VEF_RESULT_ERROR {
         let panic_result2 = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let ret = match encode(s, &mut maybe) {
+            let ret = match encode(&mut maybe) {
                 Ok(bytes) => VdfReturn::Custom(bytes),
                 Err(e) => VdfReturn::warning(e),
             };
