@@ -2563,7 +2563,7 @@ macro_rules! __vsql_type_vdfs {
                     match args.get(0) {
                         // An `Err` is a bad value.
                         Some($crate::InValue::Binary(b)) => match $fb_fn(b) {
-                            Ok(bytes) => $crate::VdfReturn::Binary(bytes),
+                            Ok(bytes) => $crate::VdfReturn::Custom(bytes),
                             Err(e) => $crate::VdfReturn::warning(e),
                         },
                         Some($crate::InValue::Null) | None => $crate::VdfReturn::null(),
