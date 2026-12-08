@@ -191,7 +191,7 @@ villagesql::custom!("rational")   // → Type::Custom pointing to b"rational\0"
 
 ### `custom_type!` macro
 
-Registers a custom SQL type and automatically generates its four required SQL-callable VDFs (`TYPE::from_string`, `TYPE::to_string`, `TYPE::compare`, and optionally `TYPE::hash`).
+Registers a custom SQL type and automatically generates its SQL-callable VDFs (`TYPE::from_string`, `TYPE::to_string`, `TYPE::compare`, and optionally `TYPE::hash`).
 
 ```rust
 villagesql::custom_type!(
@@ -201,6 +201,7 @@ villagesql::custom_type!(
     encode: rational_encode,        // fn(&str) -> Result<Vec<u8>, String>
     decode: rational_decode,        // fn(&[u8]) -> Result<String, String>
     compare: rational_compare,      // fn(&[u8], &[u8]) -> std::cmp::Ordering
+    from_binary: rational_from_binary, // fn(&[u8]) -> Result<Vec<u8>, String> (optional, needs protocol 5)
     hash: rational_hash,            // fn(&[u8]) -> usize  (optional, enables hashed indexes)
     default: "0/1",                 // optional intrinsic default, encoded at install time
 )
@@ -208,7 +209,7 @@ villagesql::custom_type!(
 
 Required fields: `type_name`, `persisted_length`, `max_decode_buffer_length`, `encode`, `decode`, `compare`.
 
-Optional fields: `hash` (recommended whenever the type will be used in indexes or hash joins), `default`.
+Optional fields: `from_binary` (reads hex and bit literals such as `x'C0A80001'`; see `examples/vsql_binary`), `hash` (recommended whenever the type will be used in indexes or hash joins), `default`.
 
 An `Err` from `encode` rejects the input as a bad value for the type. Storing it into a column gets the standard bad-value handling (a warning, which strict mode promotes to an error); calling `TYPE::from_string` directly returns NULL with a warning. The exception is a `parameterized_type!` called on a string literal, e.g. `TYPE::from_string('...')`: the server infers the parameters by encoding the literal while resolving the query, so a bad literal is an error.
 
@@ -219,6 +220,7 @@ The four generated VDFs are also exported as callable SQL functions:
 | `TYPE::from_string` | `(STRING) -> CUSTOM` |
 | `TYPE::to_string` | `(CUSTOM) -> STRING` |
 | `TYPE::compare` | `(CUSTOM, CUSTOM) -> INT` |
+| `TYPE::from_binary` | `(BINARY) -> CUSTOM` — only if `from_binary:` is provided |
 | `TYPE::hash` | `(CUSTOM) -> INT` — only if `hash:` is provided |
 
 VDFs that operate on your custom type use `villagesql::custom!("type_name")` in their `func!` signature and receive / return the persisted bytes via `InValue::Custom(&[u8])` and `VdfReturn::custom(Vec<u8>)`.

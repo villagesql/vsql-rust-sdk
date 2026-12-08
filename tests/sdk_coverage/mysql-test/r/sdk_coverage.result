@@ -243,7 +243,7 @@ ERROR HY000: Cannot convert string '\xFF' from binary to utf8mb4
 CREATE TABLE pbad (p sdk_coverage.padint(5));
 INSERT INTO pbad VALUES (_binary 0xff);
 ERROR HY000: Incorrect padint value: '0xFF' for column 'p' at row 1
-# Error: a hex literal is a binary value, and the SDK has no from_binary yet
+# Error: a hex literal is a binary value, and parameterized types have no from_binary yet
 INSERT INTO pbad VALUES (0x3432);
 ERROR HY000: Type 'sdk_coverage.padint(5)' has no binary form; pass the value as a character string
 DROP TABLE pbad;
