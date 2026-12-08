@@ -1,0 +1,54 @@
+# Tests BINARY arguments and results. A STRING parameter receives utf8mb4 text,
+# converted from the argument's charset. A BINARY parameter receives the
+# argument's bytes unconverted, and a BINARY result is labelled binary.
+# str_hex and bin_hex return, in hex, the bytes the function received.
+# Mirrors the server's extension_vdf_string_binary.test.
+
+INSTALL EXTENSION vsql_binary;
+
+--echo # Using BINARY makes the extension register at protocol 5
+SELECT NEGOTIATED_PROTOCOL
+FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION
+WHERE EXTENSION_NAME = 'vsql_binary';
+
+--echo # The registration lists BINARY
+SELECT jt.name, jt.return_type, jt.params
+FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION,
+JSON_TABLE(REGISTRATION_JSON, '$.funcs[*]' COLUMNS (
+  name        VARCHAR(64) PATH '$.name',
+  return_type VARCHAR(64) PATH '$.return_type',
+  params      JSON        PATH '$.params'
+)) AS jt
+WHERE EXTENSION_NAME = 'vsql_binary'
+ORDER BY jt.name;
+
+--echo # An argument in utf8mb4 reaches both as the same bytes
+SELECT str_hex('é') AS str, bin_hex('é') AS bin;
+
+--echo # An argument in another charset: STRING converts it to utf8mb4, BINARY
+--echo # gets the bytes it was written in
+SELECT str_hex(_latin1 0xE9) AS str, bin_hex(_latin1 0xE9) AS bin;
+
+--echo # An argument in the binary charset: STRING accepts it only when it is
+--echo # valid utf8mb4, BINARY takes any bytes
+SELECT str_hex(0xC3A9) AS str, bin_hex(0xC3A9) AS bin;
+--error ER_CANNOT_CONVERT_STRING
+SELECT str_hex(0xFF);
+SELECT bin_hex(0xFF) AS bin;
+
+--echo # Empty and NULL
+SELECT bin_hex(X'') AS empty_hex, HEX(bin_echo(X'')) AS empty_echo;
+SELECT bin_hex(NULL) AS bin, bin_echo(NULL) AS echo;
+
+--echo # A BINARY result is labelled binary
+SELECT CHARSET(bin_echo('a')) AS charset, COLLATION(bin_echo('a')) AS collation;
+SELECT HEX(bin_echo(0x00FF10)) AS bin;
+
+--echo # A BINARY result that is not text can be stored, in a column sized from
+--echo # max_result_length (64 bytes)
+CREATE TABLE t1 AS SELECT bin_echo(0xBA7816BF8F01) AS h;
+SHOW CREATE TABLE t1;
+SELECT HEX(h) FROM t1;
+DROP TABLE t1;
+
+UNINSTALL EXTENSION vsql_binary;
