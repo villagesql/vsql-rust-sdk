@@ -2790,6 +2790,7 @@ macro_rules! __vsql_type_vdfs_typed {
         params_type: $p_ty:ty,
         params_parse: $parse_fn:ident,
         params_to_strings: $to_strings_fn:ident
+        $(, from_binary: $fb_fn:ident)?
         $(, hash: $hash_fn:ident)?
         $(, intrinsic_default_fn: $default_fn:ident)?
         $(,)?
@@ -2812,6 +2813,20 @@ macro_rules! __vsql_type_vdfs_typed {
             static [< __VSQL_FROM_STRING_PARAMS_ $enc_fn:upper >]: &[$crate::Type] =
                 &[$crate::Type::String];
 
+            // TYPE::from_binary(BINARY) -> CUSTOM (typed; may infer params; optional)
+            $(
+                unsafe extern "C" fn [< __vsql_trampoline_from_binary_ $fb_fn >] (
+                    _ctx: *mut $crate::sys::vef_context_t,
+                    args: *mut $crate::sys::vef_vdf_args_t,
+                    result: *mut $crate::sys::vef_vdf_result_t,
+                ) {
+                    $crate::dispatch_from_binary_typed(
+                        $fb_fn, $parse_fn, $to_strings_fn, args, result
+                    );
+                }
+                static [< __VSQL_FROM_BINARY_PARAMS_ $fb_fn:upper >]: &[$crate::Type] =
+                    &[$crate::Type::Binary];
+            )?
             // TYPE::to_string(CUSTOM) -> STRING (typed)
             fn [< __vsql_to_string_vdf_ $dec_fn >](
                 args: &[$crate::InValue],
@@ -2979,6 +2994,21 @@ macro_rules! __vsql_type_vdfs_typed {
                 clear: None,
                 accumulate: None,
             });
+            $(
+                __embedded.push($crate::FuncDescriptor {
+                    sql_name: concat!($type_name, "::from_binary\0").as_bytes().as_ptr()
+                        as *const ::std::os::raw::c_char,
+                    params: [< __VSQL_FROM_BINARY_PARAMS_ $fb_fn:upper >],
+                    returns: $crate::custom!($type_name),
+                    trampoline: [< __vsql_trampoline_from_binary_ $fb_fn >],
+                    settings: $crate::FuncSettings { deterministic: true, ..$crate::FuncSettings::DEFAULT },
+                    varargs: false,
+                    prerun: None,
+                    postrun: None,
+                    clear: None,
+                    accumulate: None,
+                });
+            )?
             __embedded.push($crate::FuncDescriptor {
                 sql_name: concat!($type_name, "::to_string\0").as_bytes().as_ptr()
                     as *const ::std::os::raw::c_char,
