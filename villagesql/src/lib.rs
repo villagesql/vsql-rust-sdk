@@ -2963,13 +2963,13 @@ macro_rules! __vsql_type_vdfs_typed {
 /// ```
 ///
 /// # Binary values
-/// 
+///
 /// A custom type does not yet accept a binary value, meaning a hex or bit literal
 /// such as x'6869' or b'1010'. On a server that supports VEF protocol 5, those go
-/// to the type's from_binary function, and custom_type! has no from_binary: key
+/// to the type's `from_binary` function, and `custom_type!` has no `from_binary:` key
 /// yet, so the statement fails. Other values in the binary charset, such as a
 /// _binary string or a VARBINARY column, are read as text and must be valid UTF-8.
-/// 
+///
 /// # Optional keys
 ///
 /// | Key | Meaning |
