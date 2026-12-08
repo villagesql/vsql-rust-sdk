@@ -2934,12 +2934,6 @@ macro_rules! __vsql_type_vdfs_typed {
 /// 0.0.8 or later). On an older server the extension fails to install, with an error
 /// naming the protocol it needs.
 ///
-/// A variable-length type does not yet accept binary input. At protocol 5, a type
-/// without a `from_binary` function rejects binary-charset values, so
-/// `INSERT ... VALUES (x'6869')` or copying from a `VARBINARY` column fails, even
-/// though the same statement works for a fixed-size type. `custom_type!` has no
-/// `from_binary:` key yet.
-///
 /// ```no_run
 /// # use std::cmp::Ordering;
 /// // A short label, stored as its UTF-8 bytes: 1 to 64 bytes per value.
@@ -2968,6 +2962,14 @@ macro_rules! __vsql_type_vdfs_typed {
 /// # let _ = t;
 /// ```
 ///
+/// # Binary values
+/// 
+/// A custom type does not yet accept a binary value, meaning a hex or bit literal
+/// such as x'6869' or b'1010'. On a server that supports VEF protocol 5, those go
+/// to the type's from_binary function, and custom_type! has no from_binary: key
+/// yet, so the statement fails. Other values in the binary charset, such as a
+/// _binary string or a VARBINARY column, are read as text and must be valid UTF-8.
+/// 
 /// # Optional keys
 ///
 /// | Key | Meaning |
