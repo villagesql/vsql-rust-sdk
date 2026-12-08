@@ -95,9 +95,9 @@ use villagesql_sys::{
     vef_required_capability_t, vef_return_value_type_t_VEF_RESULT_ERROR,
     vef_return_value_type_t_VEF_RESULT_NULL, vef_return_value_type_t_VEF_RESULT_VALUE,
     vef_return_value_type_t_VEF_RESULT_WARNING, vef_signature_t, vef_type_desc_t,
-    vef_type_id_VEF_TYPE_CUSTOM, vef_type_id_VEF_TYPE_INT, vef_type_id_VEF_TYPE_REAL,
-    vef_type_id_VEF_TYPE_STRING, vef_type_params_t, vef_type_t, vef_vdf_args_t, vef_vdf_result_t,
-    VEF_MAX_ERROR_LEN,
+    vef_type_id_VEF_TYPE_BINARY, vef_type_id_VEF_TYPE_CUSTOM, vef_type_id_VEF_TYPE_INT,
+    vef_type_id_VEF_TYPE_REAL, vef_type_id_VEF_TYPE_STRING, vef_type_params_t, vef_type_t,
+    vef_vdf_args_t, vef_vdf_result_t, VEF_MAX_ERROR_LEN,
 };
 
 use crate::preview::RequiredCapability;
@@ -116,6 +116,9 @@ pub enum Type {
     Real,
     /// SQL integer, delivered as [`InValue::Int`].
     Int,
+    /// SQL binary: raw bytes, never converted from a character set. Delivered as
+    /// [`InValue::Binary`]. Needs VEF protocol 5 or greater.
+    Binary,
     /// A custom type registered by this extension. The pointer must be a
     /// null-terminated UTF-8 string with `'static` lifetime. Use [`custom!`].
     Custom(*const c_char),
@@ -128,9 +131,10 @@ unsafe impl Sync for Type {}
 impl PartialEq for Type {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Type::String, Type::String) | (Type::Real, Type::Real) | (Type::Int, Type::Int) => {
-                true
-            }
+            (Type::String, Type::String)
+            | (Type::Real, Type::Real)
+            | (Type::Int, Type::Int)
+            | (Type::Binary, Type::Binary) => true,
             (Type::Custom(a), Type::Custom(b)) => a == b,
             _ => false,
         }
@@ -153,6 +157,10 @@ impl Type {
                 id: vef_type_id_VEF_TYPE_INT,
                 custom_type: std::ptr::null(),
             },
+            Type::Binary => vef_type_t {
+                id: vef_type_id_VEF_TYPE_BINARY,
+                custom_type: std::ptr::null(),
+            },
             Type::Custom(name) => vef_type_t {
                 id: vef_type_id_VEF_TYPE_CUSTOM,
                 custom_type: name,
@@ -164,9 +172,9 @@ impl Type {
 /// A single input value delivered to a VDF for one row.
 ///
 /// Always check for [`InValue::Null`] before attempting to read the inner value.
-/// For custom types the binary persisted bytes are exposed as
-/// [`InValue::Custom`]. If it's a custom type with parameters, then the binary
-/// persisted bytes and parameters are exposed as [`InValue::CustomWithParams`].
+/// For custom types the persisted bytes are exposed as [`InValue::Custom`]. If
+/// it's a custom type with parameters, then the persisted bytes and parameters
+/// are exposed as [`InValue::CustomWithParams`].
 #[derive(Debug)]
 pub enum InValue<'a> {
     /// SQL NULL. Check for this before reading any other variant.
@@ -177,12 +185,15 @@ pub enum InValue<'a> {
     Real(f64),
     /// An integer argument.
     Int(i64),
+    /// A BINARY argument: the bytes exactly as the caller supplied them, never
+    /// converted. Borrowed from the server's buffer for this row.
+    Binary(&'a [u8]),
     /// A custom-type argument: just its raw persisted bytes.
     Custom(&'a [u8]),
     /// A custom-type argument: its raw persisted bytes plus the type parameters
     /// the column was declared with.
     CustomWithParams {
-        /// The value in its persisted binary form, exactly as stored.
+        /// The value in its persisted form, exactly as stored.
         bytes: &'a [u8],
         /// The parameters the column was declared with, such as `dimension=768`.
         params: TypeParams<'a>,
@@ -479,8 +490,14 @@ pub enum VdfReturn {
     Real(f64),
     /// An integer value.
     Int(i64),
-    /// Raw binary bytes for a custom-type return value (persisted format).
+    /// A BINARY value: raw bytes, returned with the binary charset.
+    ///
+    /// Before BINARY existed, this variant returned a custom type. That code
+    /// still works (the two result slots share a layout), but new code should
+    /// use [`VdfReturn::Custom`] for custom types.
     Binary(Vec<u8>),
+    /// A custom-type value, in that type's persisted form.
+    Custom(Vec<u8>),
     /// Row-level warning: execution continues, NULL is returned for this row.
     Warning(std::string::String),
     /// Fatal error: statement execution is aborted.
@@ -515,6 +532,15 @@ impl VdfReturn {
 
     /// Return raw bytes for a custom type, in that type's persisted form. This is
     /// what an `encode` function produces.
+    #[must_use]
+    pub fn custom(v: Vec<u8>) -> Self {
+        Self::Custom(v)
+    }
+
+    /// Return raw bytes as SQL BINARY. Like [`VdfReturn::string`], they must fit
+    /// the result buffer (`buffer_size:` in [`func!`]). A longer value fails the
+    /// statement rather than being truncated. Older code used this for custom
+    /// types. That still works, but prefer [`VdfReturn::custom`] there.
     #[must_use]
     pub fn binary(v: Vec<u8>) -> Self {
         Self::Binary(v)
@@ -629,9 +655,10 @@ pub struct FuncSettings {
     pub buffer_size: usize,
     /// Whether the same arguments always give the same answer.
     pub deterministic: bool,
-    /// Longest STRING result the function can return, in characters. The
-    /// server sizes a stored result column to this, so a long result isn't
-    /// truncated. `0` leaves it undeclared. Setting it needs VEF protocol 5.
+    /// Longest result the function can return: in characters for STRING, in
+    /// bytes for BINARY. The server sizes a stored result column to this, so a
+    /// long result isn't truncated. `0` leaves it undeclared. Setting it needs VEF
+    /// protocol 5.
     pub max_result_length: usize,
 }
 
@@ -651,7 +678,7 @@ impl FuncSettings {
 pub struct TypeDescriptor {
     /// The name SQL uses for this type, NUL-terminated.
     pub sql_name: *const c_char,
-    /// Fixed binary size in bytes for persisted storage.
+    /// Fixed size in bytes for persisted storage.
     pub persisted_length: i64,
     /// Upper bound on the string representation length (for decode output).
     pub max_decode_buffer_length: i64,
@@ -708,11 +735,16 @@ const TARGET_PROTOCOL: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_5;
 impl FuncDescriptor {
     /// The lowest protocol the server must support to run this function.
     fn required_protocol(&self) -> vef_protocol_t {
-        if self.settings.max_result_length > 0 {
+        if self.settings.max_result_length > 0 || self.uses_binary() {
             vef_protocol_t_VEF_PROTOCOL_5
         } else {
             MIN_PROTOCOL
         }
+    }
+
+    /// True if any parameter or the return is BINARY, which exists from protocol 5.
+    fn uses_binary(&self) -> bool {
+        self.returns == Type::Binary || self.params.contains(&Type::Binary)
     }
 }
 
@@ -793,6 +825,12 @@ impl ArgType<'_> {
     #[must_use]
     pub fn is_int(&self) -> bool {
         self.inner.id == villagesql_sys::vef_type_id_VEF_TYPE_INT
+    }
+
+    /// True if this argument is BINARY: raw bytes, never converted.
+    #[must_use]
+    pub fn is_binary(&self) -> bool {
+        self.inner.id == villagesql_sys::vef_type_id_VEF_TYPE_BINARY
     }
 
     /// True if this argument is a custom type. Use [`ArgType::custom_name`] to find
@@ -915,6 +953,15 @@ unsafe fn read_in_values(args: &vef_vdf_args_t) -> Result<Vec<InValue<'_>>, Stri
             }
             t if t == vef_type_id_VEF_TYPE_REAL => InValue::Real(v.__bindgen_anon_1.real_value),
             t if t == vef_type_id_VEF_TYPE_INT => InValue::Int(v.__bindgen_anon_1.int_value),
+            t if t == vef_type_id_VEF_TYPE_BINARY => {
+                let anon = &v.__bindgen_anon_1.__bindgen_anon_3;
+                let bytes = if anon.binary_len == 0 {
+                    &[][..]
+                } else {
+                    std::slice::from_raw_parts(anon.binary_value, anon.binary_len)
+                };
+                InValue::Binary(bytes)
+            }
             t if t == vef_type_id_VEF_TYPE_CUSTOM => {
                 let anon = &v.__bindgen_anon_1.__bindgen_anon_2;
                 let bytes = std::slice::from_raw_parts(anon.bin_value, anon.bin_len);
@@ -1227,7 +1274,7 @@ pub unsafe fn dispatch_from_string_typed<P>(
         }
     };
 
-    // The server attaches any params it already knows to the binary result slot.
+    // The server attaches any params it already knows to the custom result slot.
     // A non-empty set means the value came from a typed column. An empty set
     // (count == 0) means it's a bare constant whose params we must infer.
     let input = &result.__bindgen_anon_1.__bindgen_anon_2.type_params;
@@ -1248,7 +1295,7 @@ pub unsafe fn dispatch_from_string_typed<P>(
     if result.type_ != vef_return_value_type_t_VEF_RESULT_ERROR {
         let panic_result2 = std::panic::catch_unwind(AssertUnwindSafe(|| {
             let ret = match encode(s, &mut maybe) {
-                Ok(bytes) => VdfReturn::Binary(bytes),
+                Ok(bytes) => VdfReturn::Custom(bytes),
                 Err(e) => VdfReturn::warning(e),
             };
             write_result(ret, result);
@@ -1294,7 +1341,7 @@ pub unsafe fn dispatch_intrinsic_default_typed<P>(
     let result = &mut *result;
 
     let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        // The type params ride on the (binary) result slot, as with from_string.
+        // The type params ride on the custom result slot, as with from_string.
         let params = {
             let raw = &result.__bindgen_anon_1.__bindgen_anon_2.type_params;
             parse(Params::parse(&canonical_key(TypeParams { raw })))
@@ -1367,6 +1414,22 @@ unsafe fn write_bytes_or_error(
     }
 }
 
+// A custom-type result (`bin_buf`) and a BINARY result (`binary_buf`) share one
+// layout in the result union. Code written before BINARY existed returns a custom
+// type through `VdfReturn::Binary`, so that code relies on this. Fail the build if
+// a future ABI ever separates them. If this fails, route VdfReturn::Binary by the
+// function's declared return type.
+const _: () = {
+    use std::mem::offset_of;
+    use villagesql_sys::{
+        vef_vdf_result_t__bindgen_ty_1__bindgen_ty_2 as CustomSlot,
+        vef_vdf_result_t__bindgen_ty_1__bindgen_ty_3 as BinarySlot,
+    };
+    assert!(offset_of!(CustomSlot, bin_buf) == offset_of!(BinarySlot, binary_buf));
+    assert!(offset_of!(CustomSlot, max_bin_len) == offset_of!(BinarySlot, max_binary_len));
+    assert!(offset_of!(CustomSlot, alt_bin_buf) == offset_of!(BinarySlot, alt_binary_buf));
+};
+
 unsafe fn write_result(ret: VdfReturn, result: &mut vef_vdf_result_t) {
     match ret {
         VdfReturn::Null => {
@@ -1386,6 +1449,11 @@ unsafe fn write_result(ret: VdfReturn, result: &mut vef_vdf_result_t) {
             result.__bindgen_anon_1.int_value = v;
         }
         VdfReturn::Binary(bytes) => {
+            let anon = &result.__bindgen_anon_1.__bindgen_anon_3;
+            let (buf, max) = (anon.binary_buf, anon.max_binary_len);
+            write_bytes_or_error(&bytes, buf, max, result);
+        }
+        VdfReturn::Custom(bytes) => {
             let anon = &result.__bindgen_anon_1.__bindgen_anon_2;
             let (buf, max) = (anon.bin_buf, anon.max_bin_len);
             write_bytes_or_error(&bytes, buf, max, result);
@@ -1557,12 +1625,12 @@ unsafe fn build_registration(
 /// The first function whose settings don't fit its signature, as an error message.
 fn check_func_settings(funcs: &[FuncDescriptor]) -> Option<String> {
     funcs.iter().find_map(|f| {
-        if f.settings.max_result_length > 0 && f.returns != Type::String {
+        if f.settings.max_result_length > 0 && !matches!(f.returns, Type::String | Type::Binary) {
             // SAFETY: `sql_name` is a NUL-terminated `'static` string, per the
             // `FuncDescriptor` contract.
             let name = unsafe { std::ffi::CStr::from_ptr(f.sql_name) }.to_string_lossy();
             Some(format!(
-                "function {name}: max_result_length is only allowed on a STRING return"
+                "function {name}: max_result_length is only allowed on a STRING or BINARY return"
             ))
         } else {
             None
@@ -1859,7 +1927,7 @@ macro_rules! __func_settings {
 /// |---|---|---|
 /// | `buffer_size:` | Bytes the server reserves for the result. `0` asks for the server default. | `0` |
 /// | `deterministic:` | Whether the same arguments always give the same answer. | `false` |
-/// | `max_result_length:` | Longest STRING result, in characters, so a stored result isn't truncated. Only for a STRING return; needs VEF protocol 5. | `0` |
+/// | `max_result_length:` | Longest STRING result in characters, or BINARY result in bytes, so a stored result isn't truncated. Only for a STRING or BINARY return; needs VEF protocol 5. | `0` |
 ///
 /// # State keys
 ///
@@ -2412,7 +2480,7 @@ macro_rules! __vsql_type_vdfs {
                 match args.get(0) {
                     // An `Err` is a bad value; see dispatch_from_string_typed.
                     Some($crate::InValue::String(s)) => match $enc_fn(s) {
-                        Ok(bytes) => $crate::VdfReturn::Binary(bytes),
+                        Ok(bytes) => $crate::VdfReturn::Custom(bytes),
                         Err(e) => $crate::VdfReturn::warning(e),
                     },
                     Some($crate::InValue::Null) | None => $crate::VdfReturn::null(),
@@ -3633,6 +3701,17 @@ mod tests {
         VdfReturn::null()
     }
 
+    #[test]
+    #[allow(clippy::ptr_as_ptr)]
+    fn binary_param_or_return_needs_protocol_5() {
+        let param = crate::func!(echo, "p", [Type::Binary] -> Type::Int);
+        let ret = crate::func!(echo, "r", [] -> Type::Binary);
+        let neither = crate::func!(echo, "n", [Type::String] -> Type::String);
+        assert_eq!(param.required_protocol(), vef_protocol_t_VEF_PROTOCOL_5);
+        assert_eq!(ret.required_protocol(), vef_protocol_t_VEF_PROTOCOL_5);
+        assert_eq!(neither.required_protocol(), MIN_PROTOCOL);
+    }
+
     /// A STRING function that declares `max_result_length: 64`.
     #[allow(clippy::ptr_as_ptr)]
     fn long_string_func() -> FuncDescriptor {
@@ -3670,6 +3749,20 @@ mod tests {
     }
 
     #[test]
+    fn register_accepts_max_result_length_on_binary_return() {
+        let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
+        #[allow(clippy::ptr_as_ptr)]
+        let funcs = [crate::func!(echo, "bytes", [] -> Type::Binary, max_result_length: 64)];
+        unsafe {
+            let reg = register(&raw const arg, &funcs, &[], &[]);
+            assert!((*reg).error_msg.is_null());
+            let f = &**(*reg).funcs;
+            assert_eq!(f.max_result_length, 64);
+            free_registration(reg);
+        }
+    }
+
+    #[test]
     fn register_rejects_max_result_length_on_non_string_return() {
         // A P3 server, so this also checks the settings error wins over the
         // protocol error.
@@ -3682,7 +3775,7 @@ mod tests {
             let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
             assert!(
                 msg.contains(
-                    "function count: max_result_length is only allowed on a STRING return"
+                    "function count: max_result_length is only allowed on a STRING or BINARY return"
                 ),
                 "unexpected message: {msg}"
             );
@@ -3698,5 +3791,21 @@ mod tests {
             assert_eq!((*reg).protocol, TARGET_PROTOCOL);
             free_registration(reg);
         }
+    }
+
+    // Code from before BINARY existed returns a custom type with
+    // `VdfReturn::Binary`. It must still land in the custom slot.
+    #[test]
+    fn binary_return_still_fills_a_custom_result() {
+        let mut buf = [0u8; 8];
+        let mut err = [0 as std::ffi::c_char; VEF_MAX_ERROR_LEN as usize];
+        let mut result: vef_vdf_result_t = unsafe { std::mem::zeroed() };
+        result.error_msg = err.as_mut_ptr();
+        result.__bindgen_anon_1.__bindgen_anon_2.bin_buf = buf.as_mut_ptr();
+        result.__bindgen_anon_1.__bindgen_anon_2.max_bin_len = buf.len();
+        unsafe { write_result(VdfReturn::Binary(vec![1, 2, 3]), &mut result) };
+        assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_VALUE);
+        assert_eq!(result.actual_len, 3);
+        assert_eq!(buf[..3], [1, 2, 3]);
     }
 }

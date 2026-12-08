@@ -2,7 +2,7 @@
 
 use villagesql::{InValue, VdfReturn};
 
-// ── Binary layout ─────────────────────────────────────────────────────────────
+// ── Byte layout ─────────────────────────────────────────────────────────────
 //
 // 16 bytes: [numerator: i64 LE][denominator: i64 LE]
 // Always stored in reduced form (GCD = 1) with a positive denominator.
@@ -126,7 +126,7 @@ fn rational_add_impl(args: &[InValue]) -> VdfReturn {
                 i128::from(n1) * i128::from(d2) + i128::from(n2) * i128::from(d1),
                 i128::from(d1) * i128::from(d2),
             ) {
-                Some((n, d)) => VdfReturn::Binary(to_bytes(n, d)),
+                Some((n, d)) => VdfReturn::Custom(to_bytes(n, d)),
                 None => VdfReturn::error("rational_add: overflow"),
             }
         }
@@ -142,7 +142,7 @@ fn rational_sub_impl(args: &[InValue]) -> VdfReturn {
                 i128::from(n1) * i128::from(d2) - i128::from(n2) * i128::from(d1),
                 i128::from(d1) * i128::from(d2),
             ) {
-                Some((n, d)) => VdfReturn::Binary(to_bytes(n, d)),
+                Some((n, d)) => VdfReturn::Custom(to_bytes(n, d)),
                 None => VdfReturn::error("rational_sub: overflow"),
             }
         }
@@ -158,7 +158,7 @@ fn rational_mul_impl(args: &[InValue]) -> VdfReturn {
                 i128::from(n1) * i128::from(n2),
                 i128::from(d1) * i128::from(d2),
             ) {
-                Some((n, d)) => VdfReturn::Binary(to_bytes(n, d)),
+                Some((n, d)) => VdfReturn::Custom(to_bytes(n, d)),
                 None => VdfReturn::error("rational_mul: overflow"),
             }
         }
@@ -177,7 +177,7 @@ fn rational_div_impl(args: &[InValue]) -> VdfReturn {
                 i128::from(n1) * i128::from(d2),
                 i128::from(d1) * i128::from(n2),
             ) {
-                Some((n, d)) => VdfReturn::Binary(to_bytes(n, d)),
+                Some((n, d)) => VdfReturn::Custom(to_bytes(n, d)),
                 None => VdfReturn::error("rational_div: overflow"),
             }
         }

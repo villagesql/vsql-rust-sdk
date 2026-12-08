@@ -108,4 +108,4 @@ Reusable GitHub Actions workflows for building, testing, and packaging Rust Vill
 ## Examples
 
 - [`examples/vsql_rot13`](examples/vsql_rot13) — minimal string function; a good starting template
-- [`examples/vsql_rational`](examples/vsql_rational) — custom type (`n/d` rational numbers) with arithmetic VDFs, demonstrating `custom_type!`, `InValue::Custom`, and `VdfReturn::binary`
+- [`examples/vsql_rational`](examples/vsql_rational) — custom type (`n/d` rational numbers) with arithmetic VDFs, demonstrating `custom_type!`, `InValue::Custom`, and `VdfReturn::custom`

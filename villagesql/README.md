@@ -105,7 +105,8 @@ SQL type for a VDF parameter or return value.
 | `Type::String` | `STRING` | `&str` / `String` |
 | `Type::Real` | `REAL` | `f64` |
 | `Type::Int` | `INT` | `i64` |
-| `Type::Custom(name)` | custom type | `&[u8]` (persisted binary) |
+| `Type::Binary` | `BINARY` | `&[u8]` / `Vec<u8>` |
+| `Type::Custom(name)` | custom type | `&[u8]` (persisted bytes) |
 
 Use the [`custom!`](#custom-macro) macro to construct `Type::Custom` — never build it by hand.
 
@@ -118,7 +119,8 @@ match args.first() {
     Some(InValue::String(s))  => { /* use s: &str */ }
     Some(InValue::Real(v))    => { /* use v: f64 */ }
     Some(InValue::Int(v))     => { /* use v: i64 */ }
-    Some(InValue::Custom(b))  => { /* use b: &[u8] — persisted binary bytes */ }
+    Some(InValue::Binary(b))  => { /* use b: &[u8] — raw bytes */ }
+    Some(InValue::Custom(b))  => { /* use b: &[u8] — persisted bytes */ }
     Some(InValue::Null) | None => VdfReturn::null(),
 }
 ```
@@ -133,7 +135,8 @@ What your function returns for a single row.
 | `VdfReturn::string(s)` | String value |
 | `VdfReturn::real(v)` | Floating-point value |
 | `VdfReturn::int(v)` | Integer value |
-| `VdfReturn::binary(v)` | Custom-type value — `v: Vec<u8>` in persisted binary format |
+| `VdfReturn::binary(v)` | BINARY value — `v: Vec<u8>`, raw bytes |
+| `VdfReturn::custom(v)` | Custom-type value — `v: Vec<u8>` in the type's persisted form |
 | `VdfReturn::warning(msg)` | Row-level warning; NULL returned for this row, execution continues |
 | `VdfReturn::error(msg)` | Fatal error; statement is aborted |
 
@@ -218,4 +221,4 @@ The four generated VDFs are also exported as callable SQL functions:
 | `TYPE::compare` | `(CUSTOM, CUSTOM) -> INT` |
 | `TYPE::hash` | `(CUSTOM) -> INT` — only if `hash:` is provided |
 
-VDFs that operate on your custom type use `villagesql::custom!("type_name")` in their `func!` signature and receive / return the persisted binary via `InValue::Custom(&[u8])` and `VdfReturn::binary(Vec<u8>)`.
+VDFs that operate on your custom type use `villagesql::custom!("type_name")` in their `func!` signature and receive / return the persisted bytes via `InValue::Custom(&[u8])` and `VdfReturn::custom(Vec<u8>)`.
