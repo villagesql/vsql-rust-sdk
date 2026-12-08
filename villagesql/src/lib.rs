@@ -701,6 +701,10 @@ unsafe impl Sync for TypeWithFuncs {}
 /// The lowest protocol this SDK registers at: oldest stable protocol it supports.
 const MIN_PROTOCOL: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_3;
 
+/// The protocol this SDK prefers: the newest it was built against.
+/// `register()` uses it whenever the server supports it.
+const TARGET_PROTOCOL: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_5;
+
 impl FuncDescriptor {
     /// The lowest protocol the server must support to run this function.
     fn required_protocol(&self) -> vef_protocol_t {
@@ -1457,33 +1461,44 @@ unsafe fn build_func_ptr(d: &FuncDescriptor, protocol: vef_protocol_t) -> *mut v
     }))
 }
 
-/// Allocate a `vef_registration_t` from slices of descriptors.
+/// Every function to register: the explicit ones, then each type's embedded ones.
+fn all_funcs<'a>(
+    funcs: &'a [FuncDescriptor],
+    types: &'a [TypeWithFuncs],
+) -> impl Iterator<Item = &'a FuncDescriptor> {
+    funcs
+        .iter()
+        .chain(types.iter().flat_map(|t| &t.embedded_funcs))
+}
+
+/// The lowest protocol the extension's functions and types need, never below
+/// `MIN_PROTOCOL`.
+fn required_protocol(funcs: &[FuncDescriptor], types: &[TypeWithFuncs]) -> vef_protocol_t {
+    all_funcs(funcs, types)
+        .map(FuncDescriptor::required_protocol)
+        .chain(types.iter().map(|t| t.descriptor.required_protocol()))
+        .fold(MIN_PROTOCOL, Ord::max)
+}
+
+/// Allocate a `vef_registration_t` from slices of descriptors, at `protocol`.
 ///
 /// # Panics
 /// Panics if the number of functions or types exceeds `u32::MAX`.
 ///
 /// # Safety
-/// All descriptor fields must be valid for `'static`.
+/// All descriptor fields must be valid for `'static`. `protocol` must be at
+/// least [`required_protocol`] for these descriptors.
 #[must_use]
-pub unsafe fn build_registration(
+unsafe fn build_registration(
     funcs: &[FuncDescriptor],
     types: &[TypeWithFuncs],
     caps: &[RequiredCapability],
+    protocol: vef_protocol_t,
 ) -> *mut vef_registration_t {
-    // Protocol: the highest any function or type needs, never below MIN_PROTOCOL
-    let all_funcs = || {
-        funcs
-            .iter()
-            .chain(types.iter().flat_map(|t| &t.embedded_funcs))
-    };
-    let protocol = all_funcs()
-        .map(FuncDescriptor::required_protocol)
-        .chain(types.iter().map(|t| t.descriptor.required_protocol()))
-        .fold(MIN_PROTOCOL, Ord::max);
-
     // ── Functions: explicit + embedded from each type ─────────────────────────
-    let func_ptrs: Vec<*mut vef_func_desc_t> =
-        all_funcs().map(|d| build_func_ptr(d, protocol)).collect();
+    let func_ptrs: Vec<*mut vef_func_desc_t> = all_funcs(funcs, types)
+        .map(|d| build_func_ptr(d, protocol))
+        .collect();
     let func_count = u32::try_from(func_ptrs.len()).expect("func count exceeds u32");
     let funcs_ptr = Box::into_raw(func_ptrs.into_boxed_slice()).cast::<*mut vef_func_desc_t>();
 
@@ -1555,12 +1570,24 @@ fn check_func_settings(funcs: &[FuncDescriptor]) -> Option<String> {
     })
 }
 
+/// The protocol to register at: `TARGET_PROTOCOL`, unless the server says it
+/// supports less, then the lowest the extension's features need.
+fn choose_protocol(server: Option<vef_protocol_t>, required: vef_protocol_t) -> vef_protocol_t {
+    match server {
+        Some(p) if p < TARGET_PROTOCOL => required,
+        _ => TARGET_PROTOCOL,
+    }
+}
+
 /// Build the registration, then mark it failed if the function's settings don't
 /// fit its signature or the server's protocol is too old.
 ///
+/// # Panics
+/// Panics if the number of functions or types exceeds `u32::MAX`.
+///
 /// # Safety
-/// `arg` must be null or point to a valid `vef_register_arg_t`. The descriptors
-/// follow the same rules as [`build_registration`].
+/// `arg` must be null or point to a valid `vef_register_arg_t`. All descriptor
+/// fields must be valid for `'static`.
 #[must_use]
 pub unsafe fn register(
     arg: *const villagesql_sys::vef_register_arg_t,
@@ -1568,17 +1595,17 @@ pub unsafe fn register(
     types: &[TypeWithFuncs],
     caps: &[RequiredCapability],
 ) -> *mut vef_registration_t {
-    let reg = build_registration(funcs, types, caps);
+    let required = required_protocol(funcs, types);
+    let server = arg.as_ref().map(|a| a.protocol);
+    let reg = build_registration(funcs, types, caps, choose_protocol(server, required));
     if let Some(msg) = check_func_settings(funcs) {
         (*reg).error_msg = std::ffi::CString::new(msg).unwrap_or_default().into_raw();
         return reg;
     }
-    if let Some(arg) = arg.as_ref() {
-        let required = (*reg).protocol;
-        if arg.protocol < required {
+    if let Some(server) = server {
+        if server < required {
             let msg = format!(
-                "extension needs VEF protocol {required}, but the server supports at most {}",
-                arg.protocol
+                "extension needs VEF protocol {required}, but the server supports at most {server}"
             );
             (*reg).error_msg = std::ffi::CString::new(msg).unwrap_or_default().into_raw();
         }
@@ -1586,10 +1613,10 @@ pub unsafe fn register(
     reg
 }
 
-/// Free all memory allocated by [`build_registration`].
+/// Free all memory allocated by [`register`].
 ///
 /// # Safety
-/// `registration` must have been returned by [`build_registration`] or [`register`].
+/// `registration` must have been returned by [`register`].
 pub unsafe fn free_registration(registration: *mut vef_registration_t) {
     if registration.is_null() {
         return;
@@ -2907,12 +2934,6 @@ macro_rules! __vsql_type_vdfs_typed {
 /// 0.0.8 or later). On an older server the extension fails to install, with an error
 /// naming the protocol it needs.
 ///
-/// A variable-length type does not yet accept binary input. At protocol 5, a type
-/// without a `from_binary` function rejects binary-charset values, so
-/// `INSERT ... VALUES (x'6869')` or copying from a `VARBINARY` column fails, even
-/// though the same statement works for a fixed-size type. `custom_type!` has no
-/// `from_binary:` key yet.
-///
 /// ```no_run
 /// # use std::cmp::Ordering;
 /// // A short label, stored as its UTF-8 bytes: 1 to 64 bytes per value.
@@ -2940,6 +2961,14 @@ macro_rules! __vsql_type_vdfs_typed {
 /// );
 /// # let _ = t;
 /// ```
+///
+/// # Binary values
+///
+/// A custom type does not yet accept a binary value, meaning a hex or bit literal
+/// such as x'6869' or b'1010'. On a server that supports VEF protocol 5, those go
+/// to the type's `from_binary` function, and `custom_type!` has no `from_binary:` key
+/// yet, so the statement fails. Other values in the binary charset, such as a
+/// _binary string or a VARBINARY column, are read as text and must be valid UTF-8.
 ///
 /// # Optional keys
 ///
@@ -3518,6 +3547,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn choose_protocol_picks_target_or_falls_back() {
+        let req = MIN_PROTOCOL;
+        assert_eq!(choose_protocol(Some(TARGET_PROTOCOL), req), TARGET_PROTOCOL);
+        assert_eq!(
+            choose_protocol(Some(TARGET_PROTOCOL + 1), req),
+            TARGET_PROTOCOL
+        );
+        assert_eq!(choose_protocol(Some(TARGET_PROTOCOL - 1), req), req);
+        assert_eq!(choose_protocol(None, req), TARGET_PROTOCOL);
+    }
+
+    #[test]
+    fn register_uses_target_protocol_when_server_offers_it() {
+        let arg = register_arg(TARGET_PROTOCOL);
+        unsafe {
+            let reg = register(&raw const arg, &[], &[], &[]);
+            assert!((*reg).error_msg.is_null());
+            assert_eq!((*reg).protocol, TARGET_PROTOCOL);
+            free_registration(reg);
+        }
+    }
+
     fn varlen_encode(s: &str) -> Result<Vec<u8>, String> {
         if s.is_empty() {
             return Err("empty".to_string());
@@ -3643,6 +3695,7 @@ mod tests {
         unsafe {
             let reg = register(std::ptr::null(), &[], &[], &[]);
             assert!((*reg).error_msg.is_null());
+            assert_eq!((*reg).protocol, TARGET_PROTOCOL);
             free_registration(reg);
         }
     }
