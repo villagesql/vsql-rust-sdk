@@ -143,6 +143,8 @@ jobs:
             dir: tests/sdk_coverage
           - name: vsql_agg_sum
             dir: examples/vsql_agg_sum
+          - name: vsql_binary
+            dir: examples/vsql_binary
           - name: vsql_call_index
             dir: examples/vsql_call_index
           - name: vsql_keyring
