@@ -156,8 +156,8 @@ SELECT sdk_len_sum(s) FROM (VALUES ROW('ab'), ROW(_binary 0xff), ROW('cd')) AS t
 --echo # Error: also rejected when the server infers type parameters from a constant
 --error ER_CANNOT_CONVERT_STRING
 SELECT padint::from_string(_binary 0xff);
-CREATE TABLE pbad (p sdk_coverage.padint(5));
 --echo # Error: a hex literal is a binary value, and parameterized types have no from_binary yet
+CREATE TABLE pbad (p sdk_coverage.padint(5));
 --error ER_VILLAGESQL_GENERIC_ERROR
 INSERT INTO pbad VALUES (0x3432);
 DROP TABLE pbad;

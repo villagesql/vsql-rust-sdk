@@ -3084,7 +3084,8 @@ macro_rules! __vsql_type_vdfs_typed {
 /// it is also callable as `<type>::from_binary`. Without the key, a hex or bit
 /// literal is an error. Any other value is text, even in the binary charset, such
 /// as a `_binary` string or a VARBINARY column: it goes to `encode:` and must be
-/// valid UTF-8.
+/// valid UTF-8. On `VillageSQL` 0.0.8 those values are treated as the binary form
+/// too, so they go to `from_binary:`, or fail without it.
 ///
 /// A type with `from_binary:` needs VEF protocol 5 (`VillageSQL` 0.0.8 or later).
 /// See `examples/vsql_binary`.

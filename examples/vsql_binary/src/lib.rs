@@ -11,7 +11,8 @@
 //!
 //! The `ipv4` type has a binary form as well as a text form. A hex literal such
 //! as `x'C0A80001'` goes to its `from_binary`, and any other value, `_binary`
-//! strings included, is text and goes to its `from_string`.
+//! strings included, is text and goes to its `from_string`. On `VillageSQL` 0.0.8
+//! `_binary` strings go to `from_binary` too.
 //!
 //! BINARY needs VEF protocol 5 (`VillageSQL` 0.0.8 or later).
 
