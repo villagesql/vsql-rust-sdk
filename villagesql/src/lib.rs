@@ -1282,7 +1282,7 @@ pub unsafe fn dispatch_from_string_typed<P>(
 /// Dispatch a parameterized type's `from_binary`: the encode from its binary
 /// form, including the inference path. As [`dispatch_from_string_typed`],
 /// except that it reads a BINARY argument.
-/// 
+///
 /// # Safety
 /// `args` and `result` must be valid for the duration of the call.
 #[doc(hidden)]
@@ -1298,7 +1298,7 @@ pub unsafe fn dispatch_from_binary_typed<P>(
     // The sole BINARY argument. A NULL or missing argument yields a NULL
     // result. Anything else is a usage error.
     let in_values = match read_in_values(&*args) {
-         Ok(v) => v,
+        Ok(v) => v,
         Err(msg) => {
             write_result(VdfReturn::error(msg), result);
             return;
@@ -1321,12 +1321,11 @@ pub unsafe fn dispatch_from_binary_typed<P>(
     encode_typed(|maybe| from_binary(b, maybe), parse, to_strings, result);
 }
 
-
 /// The part of a parameterized type's encode shared by `from_string` and
 /// `from_binary`: build a [`MaybeParams<P>`] from the params the server attached
 /// (present iff `count > 0`), run `encode` on it, write the result, and on the
 /// inference path publish the inferred params back via `out_type_params`.
-/// 
+///
 /// # Safety
 /// `result` must be valid for the duration of the call.
 unsafe fn encode_typed<P>(
@@ -2827,6 +2826,7 @@ macro_rules! __vsql_type_vdfs_typed {
                 static [< __VSQL_FROM_BINARY_PARAMS_ $fb_fn:upper >]: &[$crate::Type] =
                     &[$crate::Type::Binary];
             )?
+
             // TYPE::to_string(CUSTOM) -> STRING (typed)
             fn [< __vsql_to_string_vdf_ $dec_fn >](
                 args: &[$crate::InValue],
@@ -3478,6 +3478,7 @@ macro_rules! parameterized_type {
         params_type: $p_ty:ty,
         params_parse: $parse_fn:ident,
         params_to_strings: $to_strings_fn:ident
+        $(, from_binary: $fb_fn:ident)?
         $(, hash: $hash_fn:ident)?
         $(, default: $default_str:literal)?
         $(, intrinsic_default_fn: $default_fn:ident)?
@@ -3496,6 +3497,7 @@ macro_rules! parameterized_type {
             params_type: $p_ty,
             params_parse: $parse_fn,
             params_to_strings: $to_strings_fn
+            $(, from_binary: $fb_fn)?
             $(, hash: $hash_fn)?
             $(, intrinsic_default_fn: $default_fn)?
         );
@@ -3510,6 +3512,12 @@ macro_rules! parameterized_type {
         $( let _ = stringify!($hash_fn);
            __hash_vdf_name = concat!($type_name, "::hash\0").as_bytes().as_ptr()
             as *const ::std::ffi::c_char; )?
+
+        #[allow(unused_mut)]
+        let mut __from_binary_vdf_name: *const ::std::ffi::c_char = ::std::ptr::null();
+        $( let _ = stringify!($fb_fn);
+            __from_binary_vdf_name = concat!($type_name, "::from_binary\0").as_bytes().as_ptr()
+             as *const ::std::ffi::c_char; )?
 
         #[allow(unused_mut)]
         let mut __intrinsic_default_vdf_name: *const ::std::ffi::c_char = ::std::ptr::null();
@@ -3538,7 +3546,7 @@ macro_rules! parameterized_type {
                 intrinsic_default_vdf_name: __intrinsic_default_vdf_name,
                 max_persisted_length: $max_plen,
                 variable_length: false,
-                from_binary_vdf_name: ::std::ptr::null(),
+                from_binary_vdf_name: __from_binary_vdf_name,
             },
             embedded_funcs: __embedded,
         }
