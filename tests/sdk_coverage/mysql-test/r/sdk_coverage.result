@@ -209,6 +209,44 @@ tvector::compare(tvector::from_string('[1,2,3]'), tvector::from_string('[4,5,6]'
 # Conflicting inferred dimensions (2 vs 3) are rejected
 SELECT tvector::compare(tvector::from_string('[1,2]'), tvector::from_string('[1,2,3]'));
 ERROR HY000: Cannot initialize function 'tvector::compare': conflicting type parameters for sdk_coverage.tvector in arguments 1 and 2
+# tvector::from_binary: packed little-endian floats, the same bytes as storage.
+# [1, 2, 3] as float32 is 0x3F800000, 0x40000000, 0x40400000
+CREATE TABLE tvb (id INT, v sdk_coverage.tvector(3));
+# A hex literal into the column goes to from_binary, with the column's params
+INSERT INTO tvb VALUES (1, 0x0000803F0000004000004040), (2, '[4,5,6]');
+SELECT id, v FROM tvb ORDER BY id;
+id	v
+1	[1,2,3]
+2	[4,5,6]
+# Error: the wrong number of bytes for the column
+INSERT INTO tvb VALUES (3, 0x0000803F00000040);
+ERROR HY000: Incorrect tvector value: '0x0000803F00000040' for column 'v' at row 1
+DROP TABLE tvb;
+# A double column: from_binary uses the column's element size (8 bytes), not the inferred float
+CREATE TABLE tvbd (id INT, v sdk_coverage.tvector('dimension=1,type=double'));
+# 1.0 as float64 is 0x3FF0000000000000, little-endian
+INSERT INTO tvbd VALUES (1, 0x000000000000F03F);
+SELECT id, v FROM tvbd;
+id	v
+1	[1]
+# Error: 4 bytes is a float, not a double
+INSERT INTO tvbd VALUES (2, 0x0000803F);
+ERROR HY000: Incorrect tvector value: '0x0000803F' for column 'v' at row 1
+DROP TABLE tvbd;
+# Inference: a bare call infers dimension 3 from 12 bytes
+SELECT tvector::compare(tvector::from_binary(0x0000803F0000004000004040), tvector::from_string('[1,2,3]')) AS same;
+same
+0
+# A bit literal is binary too: 32 bits = one float, 1.0
+SELECT tvector::compare(tvector::from_binary(b'00000000000000001000000000111111'), tvector::from_string('[1]')) AS same;
+same
+0
+# Error: a length that is not whole floats fails inference
+SELECT tvector::from_binary(0x0000803F00);
+ERROR HY000: error encountered during tvector::from_binary inference: tvector: 5 bytes is not a whole number of floats
+SELECT tvector::from_binary(NULL) AS n;
+n
+NULL
 # Error: dimension over the 4096 cap is rejected at declaration
 CREATE TABLE tv_big (id INT, v sdk_coverage.tvector(5000));
 ERROR 42000: tvector: dimension must be in the range [1, 4096], got 5000 near 'sdk_coverage.tvector(5000))' at line 1
@@ -239,7 +277,7 @@ ERROR HY000: Cannot convert string '\xFF' from binary to utf8mb4
 # Error: also rejected when the server infers type parameters from a constant
 SELECT padint::from_string(_binary 0xff);
 ERROR HY000: Cannot convert string '\xFF' from binary to utf8mb4
-# Error: a hex literal is a binary value, and parameterized types have no from_binary yet
+# Error: a hex literal is a binary value, and padint has no from_binary
 CREATE TABLE pbad (p sdk_coverage.padint(5));
 INSERT INTO pbad VALUES (0x3432);
 ERROR HY000: Type 'sdk_coverage.padint(5)' has no binary form; pass the value as a character string

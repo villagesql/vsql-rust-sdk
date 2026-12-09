@@ -211,7 +211,7 @@ Required fields: `type_name`, `persisted_length`, `max_decode_buffer_length`, `e
 
 Optional fields: `from_binary` (reads hex and bit literals such as `x'C0A80001'`; see `examples/vsql_binary`), `hash` (recommended whenever the type will be used in indexes or hash joins), `default`.
 
-An `Err` from `encode` rejects the input as a bad value for the type. Storing it into a column gets the standard bad-value handling (a warning, which strict mode promotes to an error); calling `TYPE::from_string` directly returns NULL with a warning. The exception is a `parameterized_type!` called on a string literal, e.g. `TYPE::from_string('...')`: the server infers the parameters by encoding the literal while resolving the query, so a bad literal is an error.
+An `Err` from `encode` rejects the input as a bad value for the type. Storing it into a column gets the standard bad-value handling (a warning, which strict mode promotes to an error); calling `TYPE::from_string` directly returns NULL with a warning. The exception is a `parameterized_type!` called on a literal, e.g. `TYPE::from_string('...')` or `TYPE::from_binary(x'...')`: the server infers the parameters by encoding the literal while resolving the query, so a bad literal is an error.
 
 The four generated VDFs are also exported as callable SQL functions:
 

@@ -125,6 +125,36 @@ SELECT tvector::compare(tvector::from_string('[1,2,3]'), tvector::from_string('[
 --error ER_VILLAGESQL_GENERIC_ERROR
 SELECT tvector::compare(tvector::from_string('[1,2]'), tvector::from_string('[1,2,3]'));
 
+--echo # tvector::from_binary: packed little-endian floats, the same bytes as storage.
+--echo # [1, 2, 3] as float32 is 0x3F800000, 0x40000000, 0x40400000
+CREATE TABLE tvb (id INT, v sdk_coverage.tvector(3));
+--echo # A hex literal into the column goes to from_binary, with the column's params
+INSERT INTO tvb VALUES (1, 0x0000803F0000004000004040), (2, '[4,5,6]');
+SELECT id, v FROM tvb ORDER BY id;
+--echo # Error: the wrong number of bytes for the column
+--error ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+INSERT INTO tvb VALUES (3, 0x0000803F00000040);
+DROP TABLE tvb;
+
+--echo # A double column: from_binary uses the column's element size (8 bytes), not the inferred float
+CREATE TABLE tvbd (id INT, v sdk_coverage.tvector('dimension=1,type=double'));
+--echo # 1.0 as float64 is 0x3FF0000000000000, little-endian
+INSERT INTO tvbd VALUES (1, 0x000000000000F03F);
+SELECT id, v FROM tvbd;
+--echo # Error: 4 bytes is a float, not a double
+--error ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+INSERT INTO tvbd VALUES (2, 0x0000803F);
+DROP TABLE tvbd;
+
+--echo # Inference: a bare call infers dimension 3 from 12 bytes
+SELECT tvector::compare(tvector::from_binary(0x0000803F0000004000004040), tvector::from_string('[1,2,3]')) AS same;
+--echo # A bit literal is binary too: 32 bits = one float, 1.0
+SELECT tvector::compare(tvector::from_binary(b'00000000000000001000000000111111'), tvector::from_string('[1]')) AS same;
+--echo # Error: a length that is not whole floats fails inference
+--error ER_VILLAGESQL_GENERIC_ERROR
+SELECT tvector::from_binary(0x0000803F00);
+SELECT tvector::from_binary(NULL) AS n;
+
 --echo # Error: dimension over the 4096 cap is rejected at declaration
 --error ER_PARSE_ERROR
 CREATE TABLE tv_big (id INT, v sdk_coverage.tvector(5000));
@@ -156,7 +186,7 @@ SELECT sdk_len_sum(s) FROM (VALUES ROW('ab'), ROW(_binary 0xff), ROW('cd')) AS t
 --echo # Error: also rejected when the server infers type parameters from a constant
 --error ER_CANNOT_CONVERT_STRING
 SELECT padint::from_string(_binary 0xff);
---echo # Error: a hex literal is a binary value, and parameterized types have no from_binary yet
+--echo # Error: a hex literal is a binary value, and padint has no from_binary
 CREATE TABLE pbad (p sdk_coverage.padint(5));
 --error ER_VILLAGESQL_GENERIC_ERROR
 INSERT INTO pbad VALUES (0x3432);
