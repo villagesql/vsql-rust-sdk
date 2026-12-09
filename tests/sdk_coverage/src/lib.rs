@@ -409,6 +409,41 @@ pub fn tvector_encode(s: &str, params: &mut MaybeParams<TvectorParams>) -> Resul
     Ok(bytes)
 }
 
+/// `tvector` from its binary form: the elements as packed little-endian
+/// numbers, the same bytes as storage. With no params, infers float elements
+/// and a dimension of `bytes / 4`.
+pub fn tvector_from_binary(
+    b: &[u8],
+    params: &mut MaybeParams<TvectorParams>,
+) -> Result<Vec<u8>, String> {
+    // Params from the column, or inferred from the byte length.
+    let (dimension, bytes_per_elem) = if let Some(p) = params.get() {
+        (p.dimension, p.bytes_per_elem)
+    } else {
+        if b.is_empty() || !b.len().is_multiple_of(4) {
+            return Err(format!(
+                "tvector: {} bytes is not a whole number of floats",
+                b.len()
+            ));
+        }
+        let dim = i64::try_from(b.len() / 4).unwrap_or(0);
+        params.set(TvectorParams {
+            dimension: dim,
+            bytes_per_elem: 4,
+        });
+        (dim, 4)
+    };
+
+    let expected = usize::try_from(dimension).unwrap_or(0) * bytes_per_elem;
+    if b.len() != expected {
+        return Err(format!(
+            "tvector: expected {expected} bytes, got {}",
+            b.len()
+        ));
+    }
+    Ok(b.to_vec())
+}
+
 /// Read the element (as f64) in `bytes` starting at `start`, or `None` if the
 /// bytes are too short. Returning `None` (instead of slicing) avoids a panic in
 /// the FFI trampoline on a short/corrupt buffer. Shared by decode and compare.
@@ -552,6 +587,7 @@ villagesql::extension! {
             params_type: TvectorParams,
             params_parse: tvector_parse,
             params_to_strings: tvector_to_strings,
+            from_binary: tvector_from_binary,
             intrinsic_default_fn: tvector_default,
         ),
     ]
