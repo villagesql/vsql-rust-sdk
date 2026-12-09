@@ -222,6 +222,17 @@ id	v
 INSERT INTO tvb VALUES (3, 0x0000803F00000040);
 ERROR HY000: Incorrect tvector value: '0x0000803F00000040' for column 'v' at row 1
 DROP TABLE tvb;
+# A double column: from_binary uses the column's element size (8 bytes), not the inferred float
+CREATE TABLE tvbd (id INT, v sdk_coverage.tvector('dimension=1,type=double'));
+# 1.0 as float64 is 0x3FF0000000000000, little-endian
+INSERT INTO tvbd VALUES (1, 0x000000000000F03F);
+SELECT id, v FROM tvbd;
+id	v
+1	[1]
+# Error: 4 bytes is a float, not a double
+INSERT INTO tvbd VALUES (2, 0x0000803F);
+ERROR HY000: Incorrect tvector value: '0x0000803F' for column 'v' at row 1
+DROP TABLE tvbd;
 # Inference: a bare call infers dimension 3 from 12 bytes
 SELECT tvector::compare(tvector::from_binary(0x0000803F0000004000004040), tvector::from_string('[1,2,3]')) AS same;
 same

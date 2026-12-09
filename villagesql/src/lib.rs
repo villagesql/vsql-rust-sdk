@@ -1279,6 +1279,10 @@ pub unsafe fn dispatch_from_string_typed<P>(
     encode_typed(|maybe| encode(s, maybe), parse, to_strings, result);
 }
 
+/// An author's encode from a parameterized type's binary form: the bytes, and
+/// the params, known or to be inferred.
+type FromBinaryTypedFn<P> = fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>;
+
 /// Dispatch a parameterized type's `from_binary`: the encode from its binary
 /// form, including the inference path. As [`dispatch_from_string_typed`],
 /// except that it reads a BINARY argument.
@@ -1287,7 +1291,7 @@ pub unsafe fn dispatch_from_string_typed<P>(
 /// `args` and `result` must be valid for the duration of the call.
 #[doc(hidden)]
 pub unsafe fn dispatch_from_binary_typed<P>(
-    from_binary: fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>,
+    from_binary: FromBinaryTypedFn<P>,
     parse: fn(Params) -> P,
     to_strings: fn(&P) -> Vec<(String, String)>,
     args: *mut vef_vdf_args_t,
@@ -3389,6 +3393,7 @@ macro_rules! custom_type {
 ///
 /// | Key | Meaning |
 /// |---|---|
+/// | `from_binary:` | `fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>`, the encode from the type's binary form, with the same contract as `encode:`. Goes right after `params_to_strings:`. Needs VEF protocol 5. |
 /// | `hash:` | `fn(&[u8], &P) -> usize`. Required in practice for floating-point data — see [`custom_type!`]. |
 /// | `default:` | The type's default value, as a text literal |
 /// | `intrinsic_default_fn:` | `fn(&P) -> Result<String, String>`, computed per parameter set |
@@ -3403,6 +3408,12 @@ macro_rules! custom_type {
 /// literal with no column to anchor it has none yet. Call [`MaybeParams::is_known`]
 /// first. When the parameters are unknown, work them out from the value and record
 /// them with [`MaybeParams::set`]; the SDK reports them back to the server.
+///
+/// `from_binary:` works the same way. A hex or bit literal stored into a column
+/// arrives with the column's parameters. A bare one, as in
+/// `TVECTOR::from_binary(x'...')`, arrives without them, so work them out from the
+/// bytes, such as a dimension of `len / 4` for `f32` elements. See
+/// [`custom_type!`] for which values go to `from_binary:` and which to `encode:`.
 ///
 /// ```no_run
 /// # use std::cmp::Ordering;
@@ -3516,8 +3527,8 @@ macro_rules! parameterized_type {
         #[allow(unused_mut)]
         let mut __from_binary_vdf_name: *const ::std::ffi::c_char = ::std::ptr::null();
         $( let _ = stringify!($fb_fn);
-            __from_binary_vdf_name = concat!($type_name, "::from_binary\0").as_bytes().as_ptr()
-             as *const ::std::ffi::c_char; )?
+           __from_binary_vdf_name = concat!($type_name, "::from_binary\0").as_bytes().as_ptr()
+            as *const ::std::ffi::c_char; )?
 
         #[allow(unused_mut)]
         let mut __intrinsic_default_vdf_name: *const ::std::ffi::c_char = ::std::ptr::null();
