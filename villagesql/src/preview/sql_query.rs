@@ -162,7 +162,7 @@ impl<'a> Session<'a> {
     /// If the statement fails partway through (for example on a text-conversion
     /// error), `f` may already have seen earlier rows. Treat rows as final only
     /// once `has_error()` returns false.
-    /// 
+    ///
     /// # Errors
     /// - [`SqlQueryError::CapabilityUnavailable`]: the server doesn't provide
     ///   `for_each_row`.
