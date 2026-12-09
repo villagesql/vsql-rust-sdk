@@ -706,6 +706,9 @@ pub struct TypeDescriptor {
     /// Null-terminated name of the `TYPE::from_binary` VDF, or null.
     /// A type with one needs protocol 5.
     pub from_binary_vdf_name: *const c_char,
+    /// Null-terminated name of the `TYPE::to_binary` VDF, or null.
+    /// A type with one needs protocol 5.
+    pub to_binary_vdf_name: *const c_char,
 }
 
 // SAFETY: as for `FuncDescriptor` — every pointer is a `'static` NUL-terminated
@@ -754,7 +757,10 @@ impl FuncDescriptor {
 impl TypeDescriptor {
     /// The lowest protocol the server must support to load this type.
     fn required_protocol(&self) -> vef_protocol_t {
-        if self.variable_length || !self.from_binary_vdf_name.is_null() {
+        if self.variable_length
+            || !self.from_binary_vdf_name.is_null()
+            || !self.to_binary_vdf_name.is_null()
+        {
             vef_protocol_t_VEF_PROTOCOL_5
         } else {
             MIN_PROTOCOL
@@ -1657,7 +1663,7 @@ unsafe fn build_registration(
             max_persisted_length: t.descriptor.max_persisted_length,
             variable_length: t.descriptor.variable_length,
             from_binary_vdf_name: t.descriptor.from_binary_vdf_name,
-            to_binary_vdf_name: std::ptr::null(),
+            to_binary_vdf_name: t.descriptor.to_binary_vdf_name,
             collect_aggregate_vdf_name: std::ptr::null(),
         })));
     }
@@ -2533,6 +2539,7 @@ macro_rules! __vsql_type_vdfs {
         decode: $dec_fn:ident,
         compare: $cmp_fn:ident
         $(, from_binary: $fb_fn:ident)?
+        $(, to_binary: $tb_fn:ident)?
         $(, hash: $hash_fn:ident)?
         $(, intrinsic_default_fn: $default_fn:ident)?
         $(,)?
@@ -2644,6 +2651,33 @@ macro_rules! __vsql_type_vdfs {
                     &[$crate::Type::Binary];
             )?
 
+            // TYPE::to_binary(CUSTOM) -> BINARY (optional)
+            $(
+                fn [< __vsql_to_binary_vdf_ $tb_fn >](
+                    args: &[$crate::InValue],
+                ) -> $crate::VdfReturn {
+                    match args.get(0) {
+                        Some($crate::InValue::Custom(b)) => match $tb_fn(b) {
+                            Ok(bytes) => $crate::VdfReturn::Binary(bytes),
+                            Err(e) => $crate::VdfReturn::error(e),
+                        },
+                        Some($crate::InValue::Null) | None => $crate::VdfReturn::null(),
+                        _ => $crate::VdfReturn::error(
+                            concat!($type_name, "::to_binary: expected CUSTOM argument"),
+                        ),
+                    }
+                }
+                unsafe extern "C" fn [< __vsql_trampoline_to_binary_ $tb_fn >](
+                    _ctx: *mut $crate::sys::vef_context_t,
+                    args: *mut $crate::sys::vef_vdf_args_t,
+                    result: *mut $crate::sys::vef_vdf_result_t,
+                ) {
+                    $crate::dispatch_vdf([< __vsql_to_binary_vdf_ $tb_fn >], args, result);
+                }
+                static [< __VSQL_TO_BINARY_PARAMS_ $tb_fn:upper >]: &[$crate::Type] =
+                    &[$crate::custom!($type_name)];
+            )?
+
             // TYPE::hash(CUSTOM) -> INT (optional)
             $(
                 fn [< __vsql_hash_vdf_ $hash_fn >](
@@ -2732,6 +2766,21 @@ macro_rules! __vsql_type_vdfs {
                     params: [< __VSQL_FROM_BINARY_PARAMS_ $fb_fn:upper >],
                     returns: $crate::custom!($type_name),
                     trampoline: [< __vsql_trampoline_from_binary_ $fb_fn >],
+                    settings: $crate::FuncSettings { deterministic: true, ..$crate::FuncSettings::DEFAULT },
+                    varargs: false,
+                    prerun: None,
+                    postrun: None,
+                    clear: None,
+                    accumulate: None,
+                });
+            )?
+            $(
+                __embedded.push($crate::FuncDescriptor {
+                    sql_name: concat!($type_name, "::to_binary\0").as_bytes().as_ptr()
+                        as *const ::std::os::raw::c_char,
+                    params: [< __VSQL_TO_BINARY_PARAMS_ $tb_fn:upper >],
+                    returns: $crate::Type::Binary,
+                    trampoline: [< __vsql_trampoline_to_binary_ $tb_fn >],
                     settings: $crate::FuncSettings { deterministic: true, ..$crate::FuncSettings::DEFAULT },
                     varargs: false,
                     prerun: None,
@@ -3179,7 +3228,7 @@ macro_rules! __vsql_type_vdfs_typed {
 /// valid UTF-8. On `VillageSQL` 0.0.8 those values are treated as the binary form
 /// too, so they go to `from_binary:`, or fail without it.
 ///
-/// A type with `from_binary:` needs VEF protocol 5 (`VillageSQL` 0.0.8 or later).
+/// A type with `from_binary:` or `to_binary:` needs VEF protocol 5 (`VillageSQL` 0.0.8 or later).
 /// See `examples/vsql_binary`.
 ///
 /// # Optional keys
@@ -3187,6 +3236,7 @@ macro_rules! __vsql_type_vdfs_typed {
 /// | Key | Meaning |
 /// |---|---|
 /// | `from_binary:` | `fn(&[u8]) -> Result<Vec<u8>, String>`, the encode from the type's binary form. `Err` rejects a bad value, as for `encode:`. Goes right after `compare:`. |
+/// | `to_binary:` | `fn(&[u8]) -> Result<Vec<u8>, String>`, the decode to the type's binary form, the inverse of `from_binary:`. `Err` fails the statement, as for `decode:`. Goes right after `from_binary`. |
 /// | `hash:` | `fn(&[u8]) -> usize`. Without it the server hashes the raw bytes. |
 /// | `default:` | The type's default value, as a text literal |
 /// | `intrinsic_default_fn:` | `fn() -> Result<String, String>`, when the default must be computed |
@@ -3215,6 +3265,7 @@ macro_rules! __vsql_type_vdfs_typed {
 /// | `<type>::from_string` | `encode:` |
 /// | `<type>::from_binary` | `from_binary:`, when given |
 /// | `<type>::to_string` | `decode:` |
+/// | `<type>::to_binary` | `to_binary:`, when given |
 /// | `<type>::compare` | `compare:` |
 /// | `<type>::hash` | `hash:`, when given |
 /// | `<type>::intrinsic_default` | `intrinsic_default_fn:`, when given |
@@ -3281,6 +3332,7 @@ macro_rules! custom_type {
         decode: $dec_fn:ident,
         compare: $cmp_fn:ident
         $(, from_binary: $fb_fn:ident)?
+        $(, to_binary: $tb_fn:ident)?
         $(, hash: $hash_fn:ident)?
         $(, default: $default_str:literal)?
         $(, intrinsic_default_fn: $default_fn:ident)?
@@ -3292,6 +3344,7 @@ macro_rules! custom_type {
             decode: $dec_fn,
             compare: $cmp_fn
             $(, from_binary: $fb_fn)?
+            $(, to_binary: $tb_fn)?
             $(, hash: $hash_fn)?
             $(, intrinsic_default_fn: $default_fn)?
         );
@@ -3311,6 +3364,12 @@ macro_rules! custom_type {
         let mut __from_binary_vdf_name: *const ::std::ffi::c_char = ::std::ptr::null();
         $( let _ = stringify!($fb_fn);
             __from_binary_vdf_name = concat!($type_name, "::from_binary\0").as_bytes().as_ptr()
+                as *const ::std::ffi::c_char; )?
+
+        #[allow(unused_mut)]
+        let mut __to_binary_vdf_name: *const ::std::ffi::c_char = ::std::ptr::null();
+        $( let _ = stringify!($tb_fn);
+            __to_binary_vdf_name = concat!($type_name, "::to_binary\0").as_bytes().as_ptr()
                 as *const ::std::ffi::c_char; )?
 
         #[allow(unused_mut)]
@@ -3339,6 +3398,7 @@ macro_rules! custom_type {
                 max_persisted_length: $max_plen,
                 variable_length: $variable,
                 from_binary_vdf_name: __from_binary_vdf_name,
+                to_binary_vdf_name: __to_binary_vdf_name,
             },
             embedded_funcs: __embedded,
         }
@@ -3558,6 +3618,7 @@ macro_rules! parameterized_type {
                 max_persisted_length: $max_plen,
                 variable_length: false,
                 from_binary_vdf_name: __from_binary_vdf_name,
+                to_binary_vdf_name: ::std::ptr::null(),
             },
             embedded_funcs: __embedded,
         }
@@ -3903,6 +3964,43 @@ mod tests {
         assert_eq!(without.descriptor.required_protocol(), MIN_PROTOCOL);
         assert!(!with.descriptor.from_binary_vdf_name.is_null());
         assert_eq!(with.embedded_funcs.len(), without.embedded_funcs.len() + 1);
+    }
+
+    #[test]
+    #[allow(clippy::ptr_as_ptr)]
+    fn to_binary_type_needs_protocol_5() {
+        let with = crate::custom_type!(
+            type_name: "tb",
+            persisted_length: 4,
+            max_decode_buffer_length: 16,
+            encode: varlen_encode,
+            decode: varlen_decode,
+            compare: varlen_compare,
+            // Any fn of the right signature; this test checks registration only.
+            to_binary: fb_from_binary,
+        );
+        let without = crate::custom_type!(
+            type_name: "ntb",
+            persisted_length: 4,
+            max_decode_buffer_length: 16,
+            encode: varlen_encode,
+            decode: varlen_decode,
+            compare: varlen_compare,
+        );
+        assert_eq!(
+            with.descriptor.required_protocol(),
+            vef_protocol_t_VEF_PROTOCOL_5
+        );
+        assert_eq!(without.descriptor.required_protocol(), MIN_PROTOCOL);
+        assert!(!with.descriptor.to_binary_vdf_name.is_null());
+        assert_eq!(with.embedded_funcs.len(), without.embedded_funcs.len() + 1);
+
+        let f = with
+            .embedded_funcs
+            .iter()
+            .find(|f| unsafe { std::ffi::CStr::from_ptr(f.sql_name) } == c"tb::to_binary")
+            .expect("tb::to_binary is registered");
+        assert_eq!(f.returns, Type::Binary);
     }
 
     fn echo(_args: &[InValue]) -> VdfReturn {

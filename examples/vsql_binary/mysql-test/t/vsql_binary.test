@@ -54,12 +54,13 @@ DROP TABLE t1;
 --echo # An argument over 64 bytes returns NULL with a warning
 SELECT bin_echo(REPEAT(x'AB', 65)) IS NULL AS is_null;
 
---echo # ipv4: a type with a binary form registers it, at protocol 5
-SELECT jt.name, jt.from_binary_vdf
+--echo # ipv4: a type with a binary form registers from_binary and to_binary at protocol 5
+SELECT jt.name, jt.from_binary_vdf, jt.to_binary_vdf
 FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION,
 JSON_TABLE(REGISTRATION_JSON, '$.types[*]' COLUMNS (
   name            VARCHAR(64) PATH '$.name',
-  from_binary_vdf VARCHAR(64) PATH '$.from_binary_vdf'
+  from_binary_vdf VARCHAR(64) PATH '$.from_binary_vdf',
+  to_binary_vdf   VARCHAR(64) PATH '$.to_binary_vdf'
 )) AS jt
 WHERE EXTENSION_NAME = 'vsql_binary';
 
@@ -72,6 +73,13 @@ SELECT ipv4::from_binary(NULL) AS n;
 --echo # The wrong number of bytes is a bad value: NULL with a warning
 SELECT ipv4::from_binary(x'C0A800') AS short;
 
+--echo # to_binary, called directly: the stored bytes, labelled binary
+SELECT HEX(ipv4::to_binary(ipv4::from_string('192.168.0.1'))) AS bin,
+       CHARSET(ipv4::to_binary(ipv4::from_string('192.168.0.1'))) AS cs;
+SELECT ipv4::to_binary(NULL) AS n;
+--echo # Round trip: from_binary then to_binary gives the same bytes
+SELECT HEX(ipv4::to_binary(ipv4::from_binary(x'0A000002'))) AS rt;
+
 --echo # Into a column, a hex literal goes to from_binary, and text to from_string
 CREATE TABLE t1 (id INT, a ipv4);
 INSERT INTO t1 VALUES (1, x'0A000002'), (2, '192.168.0.1'), (3, 0x0A000001);
@@ -80,6 +88,13 @@ SELECT id, a FROM t1 ORDER BY a;
 --echo # A hex literal of the wrong length is rejected
 --error ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
 INSERT INTO t1 VALUES (5, x'0A00');
+
+--echo # to_binary on a column, stored into VARBINARY
+CREATE TABLE b (id INT, raw VARBINARY(4));
+INSERT INTO b SELECT id, ipv4::to_binary(a) FROM t1;
+SELECT id, HEX(raw) FROM b ORDER BY id;
+DROP TABLE b;
+
 DROP TABLE t1;
 
 UNINSTALL EXTENSION vsql_binary;

@@ -21,6 +21,7 @@ bin_hex	STRING	["BINARY"]
 ipv4::compare	INT	["ipv4", "ipv4"]
 ipv4::from_binary	ipv4	["BINARY"]
 ipv4::from_string	ipv4	["STRING"]
+ipv4::to_binary	BINARY	["ipv4"]
 ipv4::to_string	STRING	["ipv4"]
 str_hex	STRING	["STRING"]
 # An argument in utf8mb4 reaches both as the same bytes
@@ -74,16 +75,17 @@ is_null
 1
 Warnings:
 Warning	3200	VDF error in function 'bin_echo': argument must be at most 64 bytes
-# ipv4: a type with a binary form registers it, at protocol 5
-SELECT jt.name, jt.from_binary_vdf
+# ipv4: a type with a binary form registers from_binary and to_binary at protocol 5
+SELECT jt.name, jt.from_binary_vdf, jt.to_binary_vdf
 FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION,
 JSON_TABLE(REGISTRATION_JSON, '$.types[*]' COLUMNS (
 name            VARCHAR(64) PATH '$.name',
-from_binary_vdf VARCHAR(64) PATH '$.from_binary_vdf'
+from_binary_vdf VARCHAR(64) PATH '$.from_binary_vdf',
+to_binary_vdf   VARCHAR(64) PATH '$.to_binary_vdf'
 )) AS jt
 WHERE EXTENSION_NAME = 'vsql_binary';
-name	from_binary_vdf
-ipv4	ipv4::from_binary
+name	from_binary_vdf	to_binary_vdf
+ipv4	ipv4::from_binary	ipv4::to_binary
 # from_binary, called directly: the same value as from_string
 SELECT ipv4::to_string(ipv4::from_binary(x'C0A80001')) AS bin,
 ipv4::to_string(ipv4::from_string('192.168.0.1')) AS str;
@@ -102,6 +104,18 @@ short
 NULL
 Warnings:
 Warning	3200	VDF error in function 'ipv4::from_binary': ipv4: expected 4 bytes, got 3
+# to_binary, called directly: the stored bytes, labelled binary
+SELECT HEX(ipv4::to_binary(ipv4::from_string('192.168.0.1'))) AS bin,
+CHARSET(ipv4::to_binary(ipv4::from_string('192.168.0.1'))) AS cs;
+bin	cs
+C0A80001	binary
+SELECT ipv4::to_binary(NULL) AS n;
+n
+NULL
+# Round trip: from_binary then to_binary gives the same bytes
+SELECT HEX(ipv4::to_binary(ipv4::from_binary(x'0A000002'))) AS rt;
+rt
+0A000002
 # Into a column, a hex literal goes to from_binary, and text to from_string
 CREATE TABLE t1 (id INT, a ipv4);
 INSERT INTO t1 VALUES (1, x'0A000002'), (2, '192.168.0.1'), (3, 0x0A000001);
@@ -114,5 +128,14 @@ id	a
 # A hex literal of the wrong length is rejected
 INSERT INTO t1 VALUES (5, x'0A00');
 ERROR HY000: Incorrect ipv4 value: '0x0A00' for column 'a' at row 1
+# to_binary on a column, stored into VARBINARY
+CREATE TABLE b (id INT, raw VARBINARY(4));
+INSERT INTO b SELECT id, ipv4::to_binary(a) FROM t1;
+SELECT id, HEX(raw) FROM b ORDER BY id;
+id	HEX(raw)
+1	0A000002
+2	C0A80001
+3	0A000001
+DROP TABLE b;
 DROP TABLE t1;
 UNINSTALL EXTENSION vsql_binary;
