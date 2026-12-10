@@ -768,7 +768,7 @@ impl TypeDescriptor {
 ///
 /// Prerun runs once, before the first row. It sees the shape of the call (how many
 /// arguments there are and what type each one is) and, from protocol 5, the value
-/// or each constant argument. Other values arrive only with the rows.
+/// of each constant argument. Other values arrive only with the rows.
 ///
 /// This is where a varargs function validates its call, since the server checks
 /// nothing for one. See [`varargs_func!`].
