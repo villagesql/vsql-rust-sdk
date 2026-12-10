@@ -2,6 +2,8 @@
 # ON starts a background thread that ticks a counter every 100ms; ticks() reads
 # it. Proves the server ran our work_fn on its own thread via the trampoline.
 
+# The default differs between servers, so the test restores the value it found.
+--let $saved_allow_preview = `SELECT @@vsql_allow_preview_extensions`
 SET PERSIST vsql_allow_preview_extensions = ON;
 
 INSTALL EXTENSION vsql_thread_worker;
@@ -23,5 +25,7 @@ SET GLOBAL vsql_thread_worker.ticker_enabled = OFF;
 
 UNINSTALL EXTENSION vsql_thread_worker;
 
-SET PERSIST vsql_allow_preview_extensions = OFF;
+--disable_query_log
+--eval SET PERSIST vsql_allow_preview_extensions = $saved_allow_preview
+--enable_query_log
 RESET PERSIST vsql_allow_preview_extensions;

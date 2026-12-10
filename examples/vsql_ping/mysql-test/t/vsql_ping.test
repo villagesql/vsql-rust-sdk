@@ -2,6 +2,8 @@
 # call_ping() must return an incrementing counter, proving the server populated our
 # capability vtable via required_capabilities[].
 
+# The default differs between servers, so the test restores the value it found.
+--let $saved_allow_preview = `SELECT @@vsql_allow_preview_extensions`
 SET PERSIST vsql_allow_preview_extensions = ON;
 
 INSTALL EXTENSION vsql_ping;
@@ -14,5 +16,7 @@ SELECT vsql_ping.call_ping() < vsql_ping.call_ping() AS ping_increases;
 
 UNINSTALL EXTENSION vsql_ping;
 
-SET PERSIST vsql_allow_preview_extensions = OFF;
+--disable_query_log
+--eval SET PERSIST vsql_allow_preview_extensions = $saved_allow_preview
+--enable_query_log
 RESET PERSIST vsql_allow_preview_extensions;

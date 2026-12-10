@@ -3,6 +3,8 @@
 # the server exposes them via SHOW STATUS as vsql_status_var.<name>, proving it
 # read our descriptor list from capability_config.
 
+# The default differs between servers, so the test restores the value it found.
+--let $saved_allow_preview = `SELECT @@vsql_allow_preview_extensions`
 SET PERSIST vsql_allow_preview_extensions = ON;
 
 INSTALL EXTENSION vsql_status_var;
@@ -19,5 +21,7 @@ SHOW GLOBAL STATUS LIKE 'vsql_status_var.%';
 
 UNINSTALL EXTENSION vsql_status_var;
 
-SET PERSIST vsql_allow_preview_extensions = OFF;
+--disable_query_log
+--eval SET PERSIST vsql_allow_preview_extensions = $saved_allow_preview
+--enable_query_log
 RESET PERSIST vsql_allow_preview_extensions;

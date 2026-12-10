@@ -4,6 +4,8 @@
 # over multiple rows, and error diagnostics. Each passing check sets a bit.
 # probe_checks() returns the mask (63 = all six passed).
 
+# The default differs between servers, so the test restores the value it found.
+--let $saved_allow_preview = `SELECT @@vsql_allow_preview_extensions`
 SET PERSIST vsql_allow_preview_extensions = ON;
 
 INSTALL EXTENSION vsql_sql_query;
@@ -25,5 +27,7 @@ SET GLOBAL vsql_sql_query.probe_enabled = OFF;
 
 UNINSTALL EXTENSION vsql_sql_query;
 
-SET PERSIST vsql_allow_preview_extensions = OFF;
+--disable_query_log
+--eval SET PERSIST vsql_allow_preview_extensions = $saved_allow_preview
+--enable_query_log
 RESET PERSIST vsql_allow_preview_extensions;

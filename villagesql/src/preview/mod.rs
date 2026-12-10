@@ -1,5 +1,6 @@
 //! Preview capabilities — opt-in, versioned access to server internals.
-//! Gated server-side by `vsql_allow_preview_extensions` (default OFF).
+//! The server loads them only with `vsql_allow_preview_extensions` ON. The server's
+//! default is OFF, but MTR turns it on.
 
 pub mod keyring;
 pub mod ping;
