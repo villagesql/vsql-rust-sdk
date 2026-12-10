@@ -40,7 +40,6 @@ vsql_keyring.keyring_store('vsql_huge_key', NULL, REPEAT('b', 9000))
 SELECT vsql_keyring.keyring_read('vsql_huge_key', NULL);
 ERROR HY000: VDF error in function 'keyring_read': result of 9000 bytes exceeds the 8192-byte buffer. Declare a larger buffer_size in func!
 UNINSTALL EXTENSION vsql_keyring;
-SET PERSIST vsql_allow_preview_extensions = OFF;
 RESET PERSIST vsql_allow_preview_extensions;
 # ----------------------------------------------------------------------
 # Teardown

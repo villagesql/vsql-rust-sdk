@@ -25,6 +25,8 @@
 --source include/keyring_tests/helper/start_server_with_manifest.inc
 --echo # ----------------------------------------------------------------------
 
+# The default differs between servers, so the test restores the value it found.
+--let $saved_allow_preview = `SELECT @@vsql_allow_preview_extensions`
 SET PERSIST vsql_allow_preview_extensions = ON;
 
 INSTALL EXTENSION vsql_keyring;
@@ -53,7 +55,9 @@ SELECT vsql_keyring.keyring_read('vsql_huge_key', NULL);
 
 UNINSTALL EXTENSION vsql_keyring;
 
-SET PERSIST vsql_allow_preview_extensions = OFF;
+--disable_query_log
+--eval SET PERSIST vsql_allow_preview_extensions = $saved_allow_preview
+--enable_query_log
 RESET PERSIST vsql_allow_preview_extensions;
 
 # --- teardown: inlined from the dev_server-stripped

@@ -12,5 +12,4 @@ all_checks_passed
 1
 SET GLOBAL vsql_sql_query.probe_enabled = OFF;
 UNINSTALL EXTENSION vsql_sql_query;
-SET PERSIST vsql_allow_preview_extensions = OFF;
 RESET PERSIST vsql_allow_preview_extensions;

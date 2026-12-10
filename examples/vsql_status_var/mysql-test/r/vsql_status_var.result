@@ -18,5 +18,4 @@ Variable_name	Value
 vsql_status_var.load	0.500000
 vsql_status_var.requests	2
 UNINSTALL EXTENSION vsql_status_var;
-SET PERSIST vsql_allow_preview_extensions = OFF;
 RESET PERSIST vsql_allow_preview_extensions;

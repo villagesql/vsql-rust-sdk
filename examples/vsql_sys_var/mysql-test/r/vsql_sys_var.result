@@ -58,5 +58,4 @@ UNINSTALL EXTENSION vsql_sys_var;
 # After UNINSTALL the variables are no longer registered
 SELECT @@global.vsql_sys_var.enabled;
 ERROR HY000: Unknown system variable 'vsql_sys_var.enabled'
-SET PERSIST vsql_allow_preview_extensions = OFF;
 RESET PERSIST vsql_allow_preview_extensions;

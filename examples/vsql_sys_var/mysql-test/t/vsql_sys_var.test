@@ -5,6 +5,8 @@
 # the capability: declaring variables (Flavor B config) and the server calling
 # back into the extension when a variable is set (Flavor B callback).
 
+# The default differs between servers, so the test restores the value it found.
+--let $saved_allow_preview = `SELECT @@vsql_allow_preview_extensions`
 SET PERSIST vsql_allow_preview_extensions = ON;
 
 INSTALL EXTENSION vsql_sys_var;
@@ -53,5 +55,7 @@ UNINSTALL EXTENSION vsql_sys_var;
 --error ER_UNKNOWN_SYSTEM_VARIABLE
 SELECT @@global.vsql_sys_var.enabled;
 
-SET PERSIST vsql_allow_preview_extensions = OFF;
+--disable_query_log
+--eval SET PERSIST vsql_allow_preview_extensions = $saved_allow_preview
+--enable_query_log
 RESET PERSIST vsql_allow_preview_extensions;

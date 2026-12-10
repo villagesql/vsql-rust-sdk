@@ -12,5 +12,4 @@ ticked
 1
 SET GLOBAL vsql_thread_worker.ticker_enabled = OFF;
 UNINSTALL EXTENSION vsql_thread_worker;
-SET PERSIST vsql_allow_preview_extensions = OFF;
 RESET PERSIST vsql_allow_preview_extensions;
