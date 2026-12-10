@@ -57,4 +57,22 @@ SELECT vsql_varargs.point_path(point2d::from_string('7,7'));
 --error ER_CANT_INITIALIZE_UDF
 SELECT vsql_varargs.point_path('1,2');
 
+--echo # const_args (P5): prerun sees a NULL literal is a constant NULL and admits it.
+SELECT vsql_varargs.point_path(point2d::from_string('1,2'), NULL) AS p;
+--echo # A NULL that is not a constant is still just a STRING: rejected. A column is
+--echo # never a constant, and neither is a subquery over a table. (A subquery with
+--echo # no table, such as (SELECT NULL), is folded into a constant first.)
+CREATE TABLE n (s VARCHAR(8));
+INSERT INTO n VALUES (NULL);
+--error ER_CANT_INITIALIZE_UDF
+SELECT vsql_varargs.point_path(point2d::from_string('1,2'), s) FROM n;
+--error ER_CANT_INITIALIZE_UDF
+SELECT vsql_varargs.point_path(point2d::from_string('1,2'), (SELECT s FROM n));
+DROP TABLE n;
+--echo # A prepared-statement parameter is a constant too: prerun waits for EXECUTE.
+PREPARE s FROM 'SELECT vsql_varargs.point_path(point2d::from_string(''1,2''), ?) AS p';
+SET @n = NULL;
+EXECUTE s USING @n;
+DEALLOCATE PREPARE s;
+
 UNINSTALL EXTENSION vsql_varargs;

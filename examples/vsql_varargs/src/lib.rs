@@ -141,19 +141,21 @@ pub fn point_compare(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     point_from_bytes(a).cmp(&point_from_bytes(b))
 }
 
-/// Validate that every argument is a point2d. This is the `is_custom`/`custom_name`
-/// path.
+/// Validate that every argument is a point2d or a constant NULL. This is the
+/// `is_custom`/`custom_name` path, plus `is_const_null`: a NULL literal is typed
+/// STRING, so without it prerun would have to accept every STRING.
 fn point_path_prerun(args: PrerunArgs, mut out: PrerunResult<()>) {
     if args.is_empty() {
         out.error("point_path requires at least one point");
         return;
     }
     for i in 0..args.len() {
-        let ok = args
-            .type_at(i)
-            .is_some_and(|t| t.is_custom() && t.custom_name() == Some("point2d"));
+        let ok = args.is_const_null(i)
+            || args
+                .type_at(i)
+                .is_some_and(|t| t.is_custom() && t.custom_name() == Some("point2d"));
         if !ok {
-            out.error("point_path: every argument must be a point2d");
+            out.error("point_path: every argument must be a point2d or NULL");
             return;
         }
     }
