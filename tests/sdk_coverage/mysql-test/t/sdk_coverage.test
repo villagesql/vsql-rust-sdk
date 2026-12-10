@@ -155,6 +155,21 @@ SELECT tvector::compare(tvector::from_binary(b'00000000000000001000000000111111'
 SELECT tvector::from_binary(0x0000803F00);
 SELECT tvector::from_binary(NULL) AS n;
 
+--echo # tvector::to_binary: the stored bytes, labelled binary
+CREATE TABLE tvt (id INT, v sdk_coverage.tvector(3));
+INSERT INTO tvt VALUES (1, '[1,2,3]'), (2, NULL);
+SELECT id, HEX(tvector::to_binary(v)) AS bin,
+CHARSET(tvector::to_binary(v)) AS cs
+FROM tvt ORDER BY id;
+DROP TABLE tvt;
+--echo # A double column: to_binary uses the column's element size (8 bytes)
+CREATE TABLE tvtd (v sdk_coverage.tvector('dimension=1,type=double'));
+INSERT INTO tvtd VALUES ('[1]');
+SELECT HEX(tvector::to_binary(v)) AS bin FROM tvtd;
+DROP TABLE tvtd;
+--echo # Round trip on a bare value: params inferred by from_binary reach to_binary
+SELECT HEX(tvector::to_binary(tvector::from_binary(0x0000803F0000004000004040))) AS rt;
+
 --echo # Error: dimension over the 4096 cap is rejected at declaration
 --error ER_PARSE_ERROR
 CREATE TABLE tv_big (id INT, v sdk_coverage.tvector(5000));

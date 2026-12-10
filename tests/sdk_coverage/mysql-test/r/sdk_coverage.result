@@ -247,6 +247,27 @@ ERROR HY000: error encountered during tvector::from_binary inference: tvector: 5
 SELECT tvector::from_binary(NULL) AS n;
 n
 NULL
+# tvector::to_binary: the stored bytes, labelled binary
+CREATE TABLE tvt (id INT, v sdk_coverage.tvector(3));
+INSERT INTO tvt VALUES (1, '[1,2,3]'), (2, NULL);
+SELECT id, HEX(tvector::to_binary(v)) AS bin,
+CHARSET(tvector::to_binary(v)) AS cs
+FROM tvt ORDER BY id;
+id	bin	cs
+1	0000803F0000004000004040	binary
+2	NULL	binary
+DROP TABLE tvt;
+# A double column: to_binary uses the column's element size (8 bytes)
+CREATE TABLE tvtd (v sdk_coverage.tvector('dimension=1,type=double'));
+INSERT INTO tvtd VALUES ('[1]');
+SELECT HEX(tvector::to_binary(v)) AS bin FROM tvtd;
+bin
+000000000000F03F
+DROP TABLE tvtd;
+# Round trip on a bare value: params inferred by from_binary reach to_binary
+SELECT HEX(tvector::to_binary(tvector::from_binary(0x0000803F0000004000004040))) AS rt;
+rt
+0000803F0000004000004040
 # Error: dimension over the 4096 cap is rejected at declaration
 CREATE TABLE tv_big (id INT, v sdk_coverage.tvector(5000));
 ERROR 42000: tvector: dimension must be in the range [1, 4096], got 5000 near 'sdk_coverage.tvector(5000))' at line 1
