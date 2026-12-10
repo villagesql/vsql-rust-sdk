@@ -1,8 +1,7 @@
 //! Idiomatic wrapper for the `vsql::preview::thread_worker` capability.
 //! Raw ABI is generated in villagesql-sys.
 //!
-//! Based on the server header `villagesql/stable_sdk/v3/include/villagesql/
-//! abi/preview/thread_worker.h`.
+//! Based on the server header `villagesql/sdk/include/villagesql/abi/preview/thread_worker.h`.
 //! This is a preview capability; its ABI may change or be removed in future versions.
 
 use std::ffi::{c_char, c_void, CString};
