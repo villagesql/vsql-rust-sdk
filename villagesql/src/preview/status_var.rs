@@ -1,8 +1,7 @@
 //! Idiomatic wrapper for the `vsql::status_var` capability.
 //! Raw ABI is generated in villagesql-sys.
 //!
-//! Based on the server header `villagesql/stable_sdk/v3/include/villagesql/
-//! abi/preview/status_var.h`.
+//! Based on the server header `villagesql/sdk/include/villagesql/abi/preview/status_var.h`.
 //! This is a preview capability; its ABI may change or be removed in future versions.
 //!
 //! Unlike `ping`, `keyring`, `sql_query` and `sys_var`, this module does not compare

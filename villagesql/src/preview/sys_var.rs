@@ -1,8 +1,7 @@
 //! Idiomatic wrapper for the `vsql::sys_var` capability.
 //! Raw ABI is generated in villagesql-sys.
 //!
-//! Based on the server header `villagesql/stable_sdk/v3/include/villagesql/
-//! abi/preview/sys_var.h`.
+//! Based on the server header `villagesql/sdk/include/villagesql/abi/preview/sys_var.h`.
 //! This is a preview capability. The ABI is version-gated via the 'version' field
 //! and may change in future versions.
 
