@@ -766,20 +766,29 @@ impl TypeDescriptor {
 
 /// The arguments a statement was called with, as seen by a prerun function.
 ///
-/// Prerun runs once, before the first row, and sees only the shape of the call: how
-/// many arguments there are and what type each one is. The values themselves are not
-/// available yet.
+/// Prerun runs once, before the first row. It sees the shape of the call (how many
+/// arguments there are and what type each one is) and, from protocol 5, the value
+/// of each constant argument. Other values arrive only with the rows.
 ///
 /// This is where a varargs function validates its call, since the server checks
 /// nothing for one. See [`varargs_func!`].
 #[derive(Clone, Copy)]
 pub struct PrerunArgs<'a> {
     inner: &'a villagesql_sys::vef_prerun_args_t,
+    /// The protocol the function was registered at. `const_args` exists only
+    /// from protocol 5. On older servers the struct ends before it.
+    protocol: vef_protocol_t,
 }
 
 impl<'a> PrerunArgs<'a> {
-    pub(crate) unsafe fn from_raw(raw: *const villagesql_sys::vef_prerun_args_t) -> Self {
-        Self { inner: &*raw }
+    pub(crate) unsafe fn from_raw(
+        raw: *const villagesql_sys::vef_prerun_args_t,
+        protocol: vef_protocol_t,
+    ) -> Self {
+        Self {
+            inner: &*raw,
+            protocol,
+        }
     }
 
     /// Number of arguments each row will receive.
@@ -803,6 +812,48 @@ impl<'a> PrerunArgs<'a> {
         // SAFETY: the server guarantees `arg_types` points to `arg_count` valid entries.
         let types = unsafe { std::slice::from_raw_parts(self.inner.arg_types, self.len()) };
         Some(ArgType { inner: &types[i] })
+    }
+
+    /// The `const_args` entry for argument `i`, or `None` if it is not a constant,
+    /// `i` is out of range, or the function was registered below protocol 5 (the
+    /// field does not exist there).
+    fn const_ptr(&self, i: usize) -> Option<&'a villagesql_sys::vef_invalue_t> {
+        if self.protocol < vef_protocol_t_VEF_PROTOCOL_5 || i >= self.len() {
+            return None;
+        }
+        let consts = self.inner.const_args;
+        if consts.is_null() {
+            return None;
+        }
+        // SAFETY: at protocol 5 the server fills `const_args` with `arg_count`
+        // entries, each null or pointing to a value valid for the prerun call.
+        unsafe { (*consts.add(i)).as_ref() }
+    }
+
+    /// True if argument `i` is a constant: a value the server can work out
+    /// before the first row, such as a literal, an expression over literals or a
+    /// prepared-statement parameter. A subquery never is. Always false on a
+    /// server older than protocol 5.
+    #[must_use]
+    pub fn is_const(&self, i: usize) -> bool {
+        self.const_ptr(i).is_some()
+    }
+
+    /// The value of argument `i` if it is a constant, as the function will
+    /// receive it on every row. `None` if it is not a constant, `i` is out of
+    /// range, or a STRING constant is not valid UTF-8.
+    #[must_use]
+    pub fn const_at(&self, i: usize) -> Option<InValue<'a>> {
+        // SAFETY: `const_ptr` returns only entries the server filled.
+        self.const_ptr(i)
+            .and_then(|v| unsafe { read_in_value(i, v) }.ok())
+    }
+
+    /// True if argument `i` is a constant NULL. A NULL literal is typed STRING,
+    /// so a prerun that accepts NULL checks this rather than accepting STRING.
+    #[must_use]
+    pub fn is_const_null(&self, i: usize) -> bool {
+        matches!(self.const_at(i), Some(InValue::Null))
     }
 }
 
@@ -940,48 +991,56 @@ unsafe fn reclaim_state<T>(raw: *mut c_void) {
 unsafe fn read_in_values(args: &vef_vdf_args_t) -> Result<Vec<InValue<'_>>, String> {
     let value_count = args.value_count as usize;
     let raw_vals = std::slice::from_raw_parts(args.__bindgen_anon_1.values, value_count);
+    raw_vals
+        .iter()
+        .enumerate()
+        .map(|(i, &ptr)| read_in_value(i, &*ptr))
+        .collect()
+}
 
-    let mut in_values: Vec<InValue> = Vec::with_capacity(value_count);
-    for (i, &ptr) in raw_vals.iter().enumerate() {
-        let v = &*ptr;
-        if v.is_null {
-            in_values.push(InValue::Null);
-            continue;
-        }
-        let iv = match v.type_ {
-            t if t == vef_type_id_VEF_TYPE_STRING => {
-                let anon = &v.__bindgen_anon_1.__bindgen_anon_1;
-                let bytes = std::slice::from_raw_parts(anon.str_value.cast::<u8>(), anon.str_len);
-                InValue::String(str_arg(i, bytes)?)
-            }
-            t if t == vef_type_id_VEF_TYPE_REAL => InValue::Real(v.__bindgen_anon_1.real_value),
-            t if t == vef_type_id_VEF_TYPE_INT => InValue::Int(v.__bindgen_anon_1.int_value),
-            t if t == vef_type_id_VEF_TYPE_BINARY => {
-                let anon = &v.__bindgen_anon_1.__bindgen_anon_3;
-                let bytes = if anon.binary_len == 0 {
-                    &[][..]
-                } else {
-                    std::slice::from_raw_parts(anon.binary_value, anon.binary_len)
-                };
-                InValue::Binary(bytes)
-            }
-            t if t == vef_type_id_VEF_TYPE_CUSTOM => {
-                let anon = &v.__bindgen_anon_1.__bindgen_anon_2;
-                let bytes = std::slice::from_raw_parts(anon.bin_value, anon.bin_len);
-                let params = TypeParams {
-                    raw: &anon.type_params,
-                };
-                if params.is_empty() {
-                    InValue::Custom(bytes)
-                } else {
-                    InValue::CustomWithParams { bytes, params }
-                }
-            }
-            _ => InValue::Null,
-        };
-        in_values.push(iv);
+/// Convert one raw argument value into an [`InValue`]. `i` is the argument's
+/// zero-based position, named in the error for a STRING that isn't valid UTF-8.
+///
+/// # Safety
+/// `v`, and the bytes it points to, must be valid while the result is used.
+unsafe fn read_in_value(
+    i: usize,
+    v: &villagesql_sys::vef_invalue_t,
+) -> Result<InValue<'_>, String> {
+    if v.is_null {
+        return Ok(InValue::Null);
     }
-    Ok(in_values)
+    Ok(match v.type_ {
+        t if t == vef_type_id_VEF_TYPE_STRING => {
+            let anon = &v.__bindgen_anon_1.__bindgen_anon_1;
+            let bytes = std::slice::from_raw_parts(anon.str_value.cast::<u8>(), anon.str_len);
+            InValue::String(str_arg(i, bytes)?)
+        }
+        t if t == vef_type_id_VEF_TYPE_REAL => InValue::Real(v.__bindgen_anon_1.real_value),
+        t if t == vef_type_id_VEF_TYPE_INT => InValue::Int(v.__bindgen_anon_1.int_value),
+        t if t == vef_type_id_VEF_TYPE_BINARY => {
+            let anon = &v.__bindgen_anon_1.__bindgen_anon_3;
+            let bytes = if anon.binary_len == 0 {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(anon.binary_value, anon.binary_len)
+            };
+            InValue::Binary(bytes)
+        }
+        t if t == vef_type_id_VEF_TYPE_CUSTOM => {
+            let anon = &v.__bindgen_anon_1.__bindgen_anon_2;
+            let bytes = std::slice::from_raw_parts(anon.bin_value, anon.bin_len);
+            let params = TypeParams {
+                raw: &anon.type_params,
+            };
+            if params.is_empty() {
+                InValue::Custom(bytes)
+            } else {
+                InValue::CustomWithParams { bytes, params }
+            }
+        }
+        _ => InValue::Null,
+    })
 }
 
 /// Borrow STRING argument `i` (zero-based) as a `&str`, or explain why it isn't
@@ -1052,16 +1111,19 @@ pub unsafe fn dispatch_from_string(
 /// Prerun runner: wrap the raw slots and call the author's setup fn.
 ///
 /// # Safety
-/// `args` and `result` must be valid for the duration of the call.
+/// `args` and `result` must be valid for the duration of the call. `ctx` must
+/// be valid or null; null is read as the minimum protocol.
 #[doc(hidden)]
 pub unsafe fn dispatch_prerun<T>(
     f: fn(PrerunArgs, PrerunResult<T>),
+    ctx: *const villagesql_sys::vef_context_t,
     args: *mut vef_prerun_args_t,
     result: *mut vef_prerun_result_t,
 ) {
+    let protocol = ctx.as_ref().map_or(MIN_PROTOCOL, |c| c.protocol);
     let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         f(
-            PrerunArgs::from_raw(args),
+            PrerunArgs::from_raw(args, protocol),
             PrerunResult::<T>::from_raw(result),
         );
     }));
@@ -2066,11 +2128,11 @@ macro_rules! func {
                 $crate::dispatch_vdf_with_state::<$state>($impl_fn, args, result);
             }
             unsafe extern "C" fn [< __vsql_prerun_ $impl_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_prerun_args_t,
                 result: *mut $crate::sys::vef_prerun_result_t,
             ) {
-                $crate::dispatch_prerun::<$state>($prerun, args, result);
+                $crate::dispatch_prerun::<$state>($prerun, ctx, args, result);
             }
             unsafe extern "C" fn [< __vsql_postrun_ $impl_fn >](
                 _ctx: *mut $crate::sys::vef_context_t,
@@ -2114,11 +2176,11 @@ macro_rules! func {
             }
             // prerun trampoline
             unsafe extern "C" fn [< __vsql_prerun_ $impl_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_prerun_args_t,
                 result: *mut $crate::sys::vef_prerun_result_t,
             ) {
-                $crate::dispatch_prerun::<$state>($prerun, args, result);
+                $crate::dispatch_prerun::<$state>($prerun, ctx, args, result);
             }
             // postrun trampoline. auto-drops the state.
             unsafe extern "C" fn [< __vsql_postrun_ $impl_fn >](
@@ -2378,11 +2440,11 @@ macro_rules! varargs_func {
                 $crate::dispatch_vdf_with_state::<$state>($impl_fn, args, result);
             }
             unsafe extern "C" fn [< __vsql_prerun_ $impl_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_prerun_args_t,
                 result: *mut $crate::sys::vef_prerun_result_t,
             ) {
-                $crate::dispatch_prerun::<$state>($prerun, args, result);
+                $crate::dispatch_prerun::<$state>($prerun, ctx, args, result);
             }
             unsafe extern "C" fn [< __vsql_postrun_ $impl_fn >](
                 _ctx: *mut $crate::sys::vef_context_t,
@@ -2423,11 +2485,11 @@ macro_rules! varargs_func {
             }
             // prerun trampoline: validates arg count/types, sets up state.
             unsafe extern "C" fn [< __vsql_prerun_ $impl_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_prerun_args_t,
                 result: *mut $crate::sys::vef_prerun_result_t,
             ) {
-                $crate::dispatch_prerun::<$state>($prerun, args, result);
+                $crate::dispatch_prerun::<$state>($prerun, ctx, args, result);
             }
             // postrun trampoline: auto-drops the state.
             unsafe extern "C" fn [< __vsql_postrun_ $impl_fn >](
@@ -2469,11 +2531,11 @@ macro_rules! varargs_func {
             }
             // prerun trampoline: validates only. State type is (). Nothing stored.
             unsafe extern "C" fn [< __vsql_prerun_ $impl_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_prerun_args_t,
                 result: *mut $crate::sys::vef_prerun_result_t,
             ) {
-                $crate::dispatch_prerun::<()>($prerun, args, result);
+                $crate::dispatch_prerun::<()>($prerun, ctx, args, result);
             }
             let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
@@ -3691,6 +3753,32 @@ mod tests {
         v.__bindgen_anon_1.__bindgen_anon_1.str_value = bytes.as_ptr().cast::<c_char>();
         v.__bindgen_anon_1.__bindgen_anon_1.str_len = bytes.len();
         v
+    }
+
+    #[test]
+    fn prerun_reads_const_args_only_at_protocol_5() {
+        let lit = string_invalue(b"abc");
+        // SAFETY: an all-zero vef_invalue_t is valid. We then mark it NULL.
+        let mut null: villagesql_sys::vef_invalue_t = unsafe { std::mem::zeroed() };
+        null.is_null = true;
+        // Arg 0 is the literal 'abc', arg 1 is NULL, arg 2 is not a constant.
+        let consts: [*const villagesql_sys::vef_invalue_t; 3] =
+            [&raw const lit, &raw const null, std::ptr::null()];
+        // SAFETY: an all-zero vef_prerun_args_t is valid. We point it at `consts`.
+        let mut raw: vef_prerun_args_t = unsafe { std::mem::zeroed() };
+        raw.arg_count = 3;
+        raw.const_args = consts.as_ptr().cast_mut();
+
+        let args = unsafe { PrerunArgs::from_raw(&raw const raw, vef_protocol_t_VEF_PROTOCOL_5) };
+        assert!(matches!(args.const_at(0), Some(InValue::String("abc"))));
+        assert!(args.is_const_null(1));
+        assert!(!args.is_const(2));
+        assert!(!args.is_const(3), "out of range is not a constant");
+
+        // Below protocol 5 the field does not exist, so nothing is a constant.
+        let old = unsafe { PrerunArgs::from_raw(&raw const raw, MIN_PROTOCOL) };
+        assert!(!old.is_const(0));
+        assert!(old.const_at(0).is_none());
     }
 
     /// Run `read_in_values` over `vals` and report what it produced.

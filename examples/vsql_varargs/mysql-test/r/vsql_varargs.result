@@ -67,5 +67,26 @@ vsql_varargs.point_path(point2d::from_string('7,7'))
 (7,7)
 # point_path rejects a non-point2d (plain string) argument via prerun.
 SELECT vsql_varargs.point_path('1,2');
-ERROR HY000: Can't initialize function 'point_path'; point_path: every argument must be a point2d
+ERROR HY000: Can't initialize function 'point_path'; point_path: every argument must be a point2d or NULL
+# const_args (P5): prerun sees a NULL literal is a constant NULL and admits it.
+SELECT vsql_varargs.point_path(point2d::from_string('1,2'), NULL) AS p;
+p
+NULL
+# A NULL that is not a constant is still just a STRING: rejected. A column is
+# never a constant, and neither is a subquery over a table. (A subquery with
+# no table, such as (SELECT NULL), is folded into a constant first.)
+CREATE TABLE n (s VARCHAR(8));
+INSERT INTO n VALUES (NULL);
+SELECT vsql_varargs.point_path(point2d::from_string('1,2'), s) FROM n;
+ERROR HY000: Can't initialize function 'point_path'; point_path: every argument must be a point2d or NULL
+SELECT vsql_varargs.point_path(point2d::from_string('1,2'), (SELECT s FROM n));
+ERROR HY000: Can't initialize function 'point_path'; point_path: every argument must be a point2d or NULL
+DROP TABLE n;
+# A prepared-statement parameter is a constant too: prerun waits for EXECUTE.
+PREPARE s FROM 'SELECT vsql_varargs.point_path(point2d::from_string(''1,2''), ?) AS p';
+SET @n = NULL;
+EXECUTE s USING @n;
+p
+NULL
+DEALLOCATE PREPARE s;
 UNINSTALL EXTENSION vsql_varargs;
