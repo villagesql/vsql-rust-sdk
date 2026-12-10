@@ -109,7 +109,8 @@ pub enum SysVarSpec {
         name: &'static CStr,
         /// Description shown by `SHOW VARIABLES`.
         comment: &'static CStr,
-        /// Value the variable holds until someone sets it.
+        /// Value the variable holds until someone sets it. Must be valid UTF-8,
+        /// or the server logs an error and the variable fails to register.
         default: &'static CStr,
         /// Called after the value changes, or `None` to ignore changes.
         on_change: vef_sys_var_on_change_func_t,
@@ -165,6 +166,10 @@ impl SysVarCapability {
     /// On success, the server has written a newly `malloc`'d, NUL-terminated
     /// value string into `*val` and its length into `*val_len`.
     ///
+    /// On servers that include villagesql-server#1528 the value is always valid
+    /// UTF-8. Older servers make no encoding guarantee, so keep a fallback (such
+    /// as `to_string_lossy`) if you support them.
+    ///
     /// # Errors
     /// - [`SysVarError::CapabilityUnavailable`]: preview disabled / not requested,
     ///   or the server's ABI is too old / `get` unset.
@@ -209,7 +214,8 @@ impl SysVarCapability {
     /// # Errors
     /// - [`SysVarError::CapabilityUnavailable`]: preview disabled or not
     ///   requested, or the server's ABI is too old or `set` is unset.
-    /// - [`SysVarError::Failed`]: the server reported an error.
+    /// - [`SysVarError::Failed`]: the server reported an error, including when
+    ///   `val` is not valid UTF-8 (servers with villagesql-server#1528).
     ///
     /// # Safety
     /// `component_name`, `name`, and `val` must be valid, NUL-terminated C
