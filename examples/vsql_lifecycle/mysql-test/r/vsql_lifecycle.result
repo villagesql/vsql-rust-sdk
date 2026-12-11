@@ -1,0 +1,28 @@
+INSTALL EXTENSION vsql_lifecycle;
+# Declaring hooks makes the extension register at protocol 5
+SELECT NEGOTIATED_PROTOCOL
+FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION
+WHERE EXTENSION_NAME = 'vsql_lifecycle';
+NEGOTIATED_PROTOCOL
+5
+# on_init ran once, and what it set up is visible to functions
+SELECT load_count();
+load_count()
+1
+# After install, the marker records on_init only
+on_init
+UNINSTALL EXTENSION vsql_lifecycle;
+# After uninstall, it records on_deinit too
+on_init
+on_deinit
+# Reinstall: on_init runs again and starts from a clean state
+INSTALL EXTENSION vsql_lifecycle;
+SELECT load_count();
+load_count()
+1
+UNINSTALL EXTENSION vsql_lifecycle;
+# The marker records a second on_init / on_deinit pair
+on_init
+on_deinit
+on_init
+on_deinit
