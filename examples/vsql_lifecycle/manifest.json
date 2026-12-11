@@ -1,0 +1,7 @@
+{
+  "name": "vsql_lifecycle",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: on_init and on_deinit hooks",
+  "author": "VillageSQL Community",
+  "license": "GPL-2.0"
+}

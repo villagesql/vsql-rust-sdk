@@ -1,0 +1,37 @@
+# Tests on_init / on_deinit. vsql_lifecycle appends "on_init" to a marker file
+# at load and "on_deinit" at unload. A file, not a query, because UNINSTALL
+# unloads the library, so on_deinit's effect can't be seen from SQL.
+# The path must match marker_path() in src/lib.rs.
+
+--let $marker = $MYSQL_TMP_DIR/vsql_lifecycle.marker
+
+# Remove any marker left by a previous run.
+--error 0,1
+--remove_file $marker
+
+INSTALL EXTENSION vsql_lifecycle;
+
+--echo # Declaring hooks makes the extension register at protocol 5
+SELECT NEGOTIATED_PROTOCOL
+FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION
+WHERE EXTENSION_NAME = 'vsql_lifecycle';
+
+--echo # on_init ran once, and what it set up is visible to functions
+SELECT load_count();
+
+--echo # After install, the marker records on_init only
+--cat_file $marker
+
+UNINSTALL EXTENSION vsql_lifecycle;
+
+--echo # After uninstall, it records on_deinit too
+--cat_file $marker
+
+--echo # Reinstall: on_init runs again and starts from a clean state
+INSTALL EXTENSION vsql_lifecycle;
+SELECT load_count();
+UNINSTALL EXTENSION vsql_lifecycle;
+
+--echo # The marker records a second on_init / on_deinit pair
+--cat_file $marker
+--remove_file $marker
