@@ -444,6 +444,20 @@ pub fn tvector_from_binary(
     Ok(b.to_vec())
 }
 
+/// `tvector` to its binary form: the elements as packed little-endian
+/// numbers, the same bytes as storage. The column's params give the element
+/// size, so a double column gives 8 bytes per element.
+pub fn tvector_to_binary(b: &[u8], params: &TvectorParams) -> Result<Vec<u8>, String> {
+    let expected = usize::try_from(params.dimension).unwrap_or(0) * params.bytes_per_elem;
+    if b.len() != expected {
+        return Err(format!(
+            "tvector: expected {expected} bytes, got {}",
+            b.len()
+        ));
+    }
+    Ok(b.to_vec())
+}
+
 /// Read the element (as f64) in `bytes` starting at `start`, or `None` if the
 /// bytes are too short. Returning `None` (instead of slicing) avoids a panic in
 /// the FFI trampoline on a short/corrupt buffer. Shared by decode and compare.
@@ -588,6 +602,7 @@ villagesql::extension! {
             params_parse: tvector_parse,
             params_to_strings: tvector_to_strings,
             from_binary: tvector_from_binary,
+            to_binary: tvector_to_binary,
             intrinsic_default_fn: tvector_default,
         ),
     ]

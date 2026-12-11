@@ -11,8 +11,9 @@
 //!
 //! The `ipv4` type has a binary form as well as a text form. A hex literal such
 //! as `x'C0A80001'` goes to its `from_binary`, and any other value, `_binary`
-//! strings included, is text and goes to its `from_string`. On `VillageSQL` 0.0.8
-//! `_binary` strings go to `from_binary` too.
+//! strings included, is text and goes to its `from_string`. `ipv4::to_binary`
+//! gives a value back in its binary form. On `VillageSQL` 0.0.8 `_binary` strings
+//! go to `from_binary` too.
 //!
 //! BINARY needs VEF protocol 5 (`VillageSQL` 0.0.8 or later).
 
@@ -77,6 +78,14 @@ fn ipv4_from_binary(b: &[u8]) -> Result<Vec<u8>, String> {
     Ok(b.to_vec())
 }
 
+/// `ipv4` to its binary form, the inverse of `ipv4_from_binary`.
+fn ipv4_to_binary(b: &[u8]) -> Result<Vec<u8>, String> {
+    if b.len() != 4 {
+        return Err(format!("ipv4: expected 4 bytes, got {}", b.len()));
+    }
+    Ok(b.to_vec())
+}
+
 /// `ipv4` to its text form.
 fn ipv4_decode(b: &[u8]) -> Result<String, String> {
     let octets: [u8; 4] = b
@@ -110,6 +119,7 @@ villagesql::extension! {
             decode: ipv4_decode,
             compare: ipv4_compare,
             from_binary: ipv4_from_binary,
+            to_binary: ipv4_to_binary,
             default: "0.0.0.0",
         ),
     ]
