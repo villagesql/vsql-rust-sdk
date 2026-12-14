@@ -1292,17 +1292,6 @@ unsafe fn report_init_failure_prerun(result: *mut vef_prerun_result_t) -> bool {
     failed
 }
 
-/// Run an `on_init` or `on_deinit` hook. The hook returns nothing, so a panic
-/// has nowhere to be reported. Catch it so it can't unwind into the server,
-/// and name the hook on stderr.
-#[doc(hidden)]
-pub fn dispatch_hook(hook: &str, f: fn()) {
-    if std::panic::catch_unwind(f).is_err() {
-        use std::io::Write;
-        let _ = writeln!(std::io::stderr(), "villagesql: {hook} panicked");
-    }
-}
-
 /// Aggregate prerun: allocate the accumulator at its default value.
 ///
 /// # Safety
@@ -2105,7 +2094,8 @@ macro_rules! custom {
 /// there's nothing to tear down. Hooks need VEF protocol 5 (`VillageSQL`
 /// 0.0.8+). A hook can't report an error: a panic is caught and printed to
 /// stderr. After a panic in `on_init:`, the extension's functions return an
-/// error until it is reinstalled.
+/// error until `on_init:` runs again without panicking, on reinstall or server
+/// restart.
 ///
 /// ```no_run
 /// # use villagesql::{InValue, VdfReturn};
