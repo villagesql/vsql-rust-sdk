@@ -1187,6 +1187,26 @@ pub unsafe fn dispatch_postrun_with_hook<T>(f: fn(&mut T), args: *mut vef_postru
     reclaim_state::<T>(raw);
 }
 
+/// The extension's load and unload hooks, as the `extern "C"` trampolines
+/// [`extension!`] generates. Internal to that macro.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct LifecycleHooks {
+    pub on_init: extern "C" fn(),
+    pub on_deinit: extern "C" fn(),
+}
+
+/// Run an `on_init` or `on_deinit` hook. The hook returns nothing, so a panic
+/// has nowhere to be reported. Catch it so it can't unwind into the server,
+/// and name the hook on stderr.
+#[doc(hidden)]
+pub fn dispatch_hook(hook: &str, f: fn()) {
+    if std::panic::catch_unwind(f).is_err() {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "villagesql: {hook} panicked");
+    }
+}
+
 /// Aggregate prerun: allocate the accumulator at its default value.
 ///
 /// # Safety
@@ -1667,10 +1687,20 @@ fn all_funcs<'a>(
 
 /// The lowest protocol the extension's functions and types need, never below
 /// `MIN_PROTOCOL`.
-fn required_protocol(funcs: &[FuncDescriptor], types: &[TypeWithFuncs]) -> vef_protocol_t {
+fn required_protocol(
+    funcs: &[FuncDescriptor],
+    types: &[TypeWithFuncs],
+    hooks: Option<LifecycleHooks>,
+) -> vef_protocol_t {
+    let hooks_protocol = if hooks.is_some() {
+        vef_protocol_t_VEF_PROTOCOL_5
+    } else {
+        MIN_PROTOCOL
+    };
     all_funcs(funcs, types)
         .map(FuncDescriptor::required_protocol)
         .chain(types.iter().map(|t| t.descriptor.required_protocol()))
+        .chain(std::iter::once(hooks_protocol))
         .fold(MIN_PROTOCOL, Ord::max)
 }
 
@@ -1688,6 +1718,7 @@ unsafe fn build_registration(
     types: &[TypeWithFuncs],
     caps: &[RequiredCapability],
     protocol: vef_protocol_t,
+    hooks: Option<LifecycleHooks>,
 ) -> *mut vef_registration_t {
     // ── Functions: explicit + embedded from each type ─────────────────────────
     let func_ptrs: Vec<*mut vef_func_desc_t> = all_funcs(funcs, types)
@@ -1743,8 +1774,8 @@ unsafe fn build_registration(
         types: types_ptr,
         required_capability_count: cap_count,
         required_capabilities: caps_ptr,
-        on_init: None,
-        on_deinit: None,
+        on_init: hooks.map(|h| h.on_init as unsafe extern "C" fn()),
+        on_deinit: hooks.map(|h| h.on_deinit as unsafe extern "C" fn()),
     }))
 }
 
@@ -1783,15 +1814,17 @@ fn choose_protocol(server: Option<vef_protocol_t>, required: vef_protocol_t) -> 
 /// `arg` must be null or point to a valid `vef_register_arg_t`. All descriptor
 /// fields must be valid for `'static`.
 #[must_use]
+#[doc(hidden)]
 pub unsafe fn register(
     arg: *const villagesql_sys::vef_register_arg_t,
     funcs: &[FuncDescriptor],
     types: &[TypeWithFuncs],
     caps: &[RequiredCapability],
+    hooks: Option<LifecycleHooks>,
 ) -> *mut vef_registration_t {
-    let required = required_protocol(funcs, types);
+    let required = required_protocol(funcs, types, hooks);
     let server = arg.as_ref().map(|a| a.protocol);
-    let reg = build_registration(funcs, types, caps, choose_protocol(server, required));
+    let reg = build_registration(funcs, types, caps, choose_protocol(server, required), hooks);
     if let Some(msg) = check_func_settings(funcs) {
         (*reg).error_msg = std::ffi::CString::new(msg).unwrap_or_default().into_raw();
         return reg;
@@ -1874,7 +1907,8 @@ macro_rules! custom {
 /// `vef_unregister` C entry points.
 ///
 /// Call this once, at the top level of your crate. Everything the extension
-/// offers goes in one of its three lists.
+/// offers goes in one of its three lists. Two optional keys after them name
+/// hooks for load and unload.
 ///
 /// # Keys
 ///
@@ -1883,6 +1917,8 @@ macro_rules! custom {
 /// | `funcs:` | [`func!`], [`agg_func!`], and [`varargs_func!`] descriptors | yes |
 /// | `types:` | [`custom_type!`] and [`parameterized_type!`] descriptors | no, defaults to empty |
 /// | `requires:` | preview capabilities to request from the server | no, defaults to empty |
+/// | `on_init:` | a `fn()` the server calls once at load; see [Load and unload hooks](#load-and-unload-hooks) | no, but only together with `on_deinit:` |
+/// | `on_deinit:` | a `fn()` the server calls once at unload | no, but only together with `on_init:` |
 ///
 /// The extension's own name and version are not declared here. The server reads
 /// both from the `manifest.json` in the packaged `.veb`.
@@ -1943,13 +1979,41 @@ macro_rules! custom {
 /// An extension that names any capability will not install unless the server was
 /// started with `vsql_allow_preview_extensions=ON`. Without it, `INSTALL EXTENSION`
 /// fails and nothing in the extension loads.
+///
+/// # Load and unload hooks
+///
+/// `on_init:` runs once at load (`INSTALL EXTENSION` or server start), after the
+/// `requires:` capabilities are ready: the place to read config or set up shared
+/// state. `on_deinit:` runs once at unload, before they go away. `on_init:` can
+/// run again in the same process after an uninstall, with statics still holding
+/// their old values: overwrite state there and reset it in `on_deinit:`, rather
+/// than assume it starts fresh.
+///
+/// They come as a pair, `on_init:` first; give `on_deinit:` an empty fn if
+/// there's nothing to tear down. Hooks need VEF protocol 5 (`VillageSQL`
+/// 0.0.8+). A hook can't report an error: a panic is caught and printed to
+/// stderr, and the extension's functions still run.
+///
+/// ```no_run
+/// # use villagesql::{InValue, VdfReturn};
+/// # fn my_impl(_args: &[InValue]) -> VdfReturn { VdfReturn::null() }
+/// fn setup() {}
+/// fn teardown() {}
+/// villagesql::extension! {
+///     funcs: [villagesql::func!(my_impl, "f", [] -> villagesql::Type::Int)],
+///     on_init: setup,
+///     on_deinit: teardown,
+/// }
+/// # fn main() {}
+/// ```
 #[macro_export]
 macro_rules! extension {
     // Canonical form: funcs + types + requires.
     (
         funcs: [ $( $func_desc:expr ),* $(,)? ],
         types: [ $( $type_desc:expr ),* $(,)? ],
-        requires: [ $( $cap:expr ),* $(,)? ] $(,)?
+        requires: [ $( $cap:expr ),* $(,)? ]
+        $(, $( $hooks:tt )* )?
     ) => {
         #[no_mangle]
         pub unsafe extern "C" fn vef_register(
@@ -1958,7 +2022,7 @@ macro_rules! extension {
             let funcs: &[$crate::FuncDescriptor] = &[$($func_desc),*];
             let types: ::std::vec::Vec<$crate::TypeWithFuncs> = vec![$($type_desc),*];
             let caps: &[$crate::preview::RequiredCapability] = &[$($crate::preview::Capability::request($cap)),*];
-            $crate::register(arg, funcs, &types, caps)
+            $crate::register(arg, funcs, &types, caps, $crate::__hooks!($( $( $hooks )* )?))
         }
 
         #[no_mangle]
@@ -1973,35 +2037,41 @@ macro_rules! extension {
     // funcs + types (no requires).
     (
         funcs: [ $( $func_desc:expr ),* $(,)? ],
-        types: [ $( $type_desc:expr ),* $(,)? ] $(,)?
+        types: [ $( $type_desc:expr ),* $(,)? ]
+        $(, $( $hooks:tt )* )?
     ) => {
         $crate::extension! {
             funcs: [ $($func_desc),* ],
             types: [ $($type_desc),* ],
             requires: []
+            $(, $( $hooks )* )?
         }
     };
 
     // funcs + requires (no custom types).
     (
         funcs: [ $( $func_desc:expr ),* $(,)? ],
-        requires: [ $( $cap:expr ),* $(,)? ] $(,)?
+        requires: [ $( $cap:expr ),* $(,)? ]
+        $(, $( $hooks:tt )* )?
     ) => {
         $crate::extension! {
             funcs: [ $($func_desc),* ],
             types: [],
             requires: [ $($cap),* ]
+            $(, $( $hooks )* )?
         }
     };
 
     // funcs only (backward compatible).
     (
-        funcs: [ $( $func_desc:expr ),* $(,)? ] $(,)?
+        funcs: [ $( $func_desc:expr ),* $(,)? ]
+        $(, $( $hooks:tt )* )?
     ) => {
         $crate::extension! {
             funcs: [ $($func_desc),* ],
             types: [],
             requires: []
+            $(, $( $hooks )* )?
         }
     };
 }
@@ -2021,6 +2091,67 @@ macro_rules! __func_settings {
         };
         settings
     }};
+}
+
+/// Builds the `Option<LifecycleHooks>` for [`extension!`] from its `on_init:`
+/// and `on_deinit:` keys. Internal to that macro.
+//
+// The `compile_error!` arms have no error code, so the fences carry none.
+// The correct form is the `no_run` example on `extension!`.
+///
+/// `on_init:` without `on_deinit:` hits the lone-hook arm:
+///
+/// ```compile_fail
+/// # fn f(_: &[villagesql::InValue]) -> villagesql::VdfReturn { villagesql::VdfReturn::null() }
+/// # fn setup() {}
+/// villagesql::extension! { funcs: [villagesql::func!(f, "f", [] -> villagesql::Type::Int)], on_init: setup }
+/// # fn main() {}
+/// ```
+///
+/// Both hooks in the wrong order fall through to the catch-all:
+///
+/// ```compile_fail
+/// # fn f(_: &[villagesql::InValue]) -> villagesql::VdfReturn { villagesql::VdfReturn::null() }
+/// # fn setup() {}
+/// # fn teardown() {}
+/// villagesql::extension! { funcs: [villagesql::func!(f, "f", [] -> villagesql::Type::Int)], on_deinit: teardown, on_init: setup }
+/// # fn main() {}
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hooks {
+    // No hooks.
+    () => { ::core::option::Option::None };
+
+    // Both hooks, in order.
+    (on_init: $init:path, on_deinit: $deinit:path $(,)?) => {{
+        extern "C" fn __vsql_on_init() {
+            $crate::dispatch_hook(concat!(env!("CARGO_PKG_NAME"), ": on_init"), $init);
+        }
+        extern "C" fn __vsql_on_deinit() {
+            $crate::dispatch_hook(concat!(env!("CARGO_PKG_NAME"), ": on_deinit"), $deinit);
+        }
+        ::core::option::Option::Some($crate::LifecycleHooks {
+            on_init: __vsql_on_init,
+            on_deinit: __vsql_on_deinit,
+        })
+    }};
+
+    // One hook alone.
+    (on_init: $init:path $(,)?) => {
+        compile_error!("`on_init:` needs an `on_deinit:` after it; register one, empty if it has no work to do")
+    };
+    (on_deinit: $deinit:path $(,)?) => {
+        compile_error!("`on_deinit:` needs an `on_init:` before it; register one, empty if it has no work to do")
+    };
+
+    // Anything else: a typo, the wrong order, or an unknown key.
+    ($($other:tt)*) => {
+        compile_error!(
+            "extension!: expected `on_init: <fn path>, on_deinit: <fn path>` after `requires: [...]`; \
+             keys go in the order funcs, types, requires, on_init, on_deinit"
+        )
+    };
 }
 
 /// Build a [`FuncDescriptor`] for one VDF and generate its `extern "C"` trampoline.
@@ -3422,7 +3553,9 @@ macro_rules! custom_type {
 ///    written as `key=value` pairs skips this step.
 /// 2. `resolve_params:` receives those parameters and returns a [`Resolved`] giving
 ///    the persisted length and the decode buffer length for this column. It also
-///    validates them; returning `Err` rejects the DDL with your message.
+///    validates them; returning `Err` rejects the DDL with your message. It must
+///    depend only on its input: `ALTER EXTENSION` calls it before the new version
+///    loads, so `on_init:` hasn't run and no capability is available.
 /// 3. `params_parse:` turns the parameter string into your own typed struct, once,
 ///    cached thereafter. Every later call gets that struct rather than re-parsing.
 ///
@@ -3852,7 +3985,7 @@ mod tests {
     fn register_accepts_server_at_min_protocol() {
         let arg = register_arg(MIN_PROTOCOL);
         unsafe {
-            let reg = register(&raw const arg, &[], &[], &[]);
+            let reg = register(&raw const arg, &[], &[], &[], None);
             assert!((*reg).error_msg.is_null());
             assert_eq!((*reg).protocol, MIN_PROTOCOL);
             free_registration(reg);
@@ -3863,7 +3996,7 @@ mod tests {
     fn register_rejects_server_below_required_protocol() {
         let arg = register_arg(MIN_PROTOCOL - 1);
         unsafe {
-            let reg = register(&raw const arg, &[], &[], &[]);
+            let reg = register(&raw const arg, &[], &[], &[], None);
             assert!(!(*reg).error_msg.is_null());
             let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
             assert!(
@@ -3890,7 +4023,7 @@ mod tests {
     fn register_uses_target_protocol_when_server_offers_it() {
         let arg = register_arg(TARGET_PROTOCOL);
         unsafe {
-            let reg = register(&raw const arg, &[], &[], &[]);
+            let reg = register(&raw const arg, &[], &[], &[], None);
             assert!((*reg).error_msg.is_null());
             assert_eq!((*reg).protocol, TARGET_PROTOCOL);
             free_registration(reg);
@@ -3930,7 +4063,7 @@ mod tests {
         let arg = register_arg(MIN_PROTOCOL);
         let types = [varlen_type()];
         unsafe {
-            let reg = register(&raw const arg, &[], &types, &[]);
+            let reg = register(&raw const arg, &[], &types, &[], None);
             assert!(!(*reg).error_msg.is_null());
             let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
             assert!(
@@ -3946,7 +4079,7 @@ mod tests {
         let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
         let types = [varlen_type()];
         unsafe {
-            let reg = register(&raw const arg, &[], &types, &[]);
+            let reg = register(&raw const arg, &[], &types, &[], None);
             assert!((*reg).error_msg.is_null());
             assert_eq!((*reg).protocol, vef_protocol_t_VEF_PROTOCOL_5);
             let ty = &**(*reg).types;
@@ -4019,7 +4152,7 @@ mod tests {
         let arg = register_arg(MIN_PROTOCOL);
         let funcs = [long_string_func()];
         unsafe {
-            let reg = register(&raw const arg, &funcs, &[], &[]);
+            let reg = register(&raw const arg, &funcs, &[], &[], None);
             assert!(!(*reg).error_msg.is_null());
             let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
             assert!(
@@ -4035,7 +4168,7 @@ mod tests {
         let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
         let funcs = [long_string_func()];
         unsafe {
-            let reg = register(&raw const arg, &funcs, &[], &[]);
+            let reg = register(&raw const arg, &funcs, &[], &[], None);
             assert!((*reg).error_msg.is_null());
             assert_eq!((*reg).protocol, vef_protocol_t_VEF_PROTOCOL_5);
             let f = &**(*reg).funcs;
@@ -4050,12 +4183,73 @@ mod tests {
         #[allow(clippy::ptr_as_ptr)]
         let funcs = [crate::func!(echo, "bytes", [] -> Type::Binary, max_result_length: 64)];
         unsafe {
-            let reg = register(&raw const arg, &funcs, &[], &[]);
+            let reg = register(&raw const arg, &funcs, &[], &[], None);
             assert!((*reg).error_msg.is_null());
             let f = &**(*reg).funcs;
             assert_eq!(f.max_result_length, 64);
             free_registration(reg);
         }
+    }
+
+    #[test]
+    fn register_rejects_hooks_below_protocol_5() {
+        fn noop() {}
+        let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5 - 1);
+        let hooks = crate::__hooks!(on_init: noop, on_deinit: noop);
+        unsafe {
+            let reg = register(&raw const arg, &[], &[], &[], hooks);
+            assert!(!(*reg).error_msg.is_null());
+            let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
+            assert!(
+                msg.contains("needs VEF protocol 5"),
+                "unexpected message: {msg}"
+            );
+            free_registration(reg);
+        }
+    }
+
+    #[test]
+    fn register_sets_hooks_at_protocol_5() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static INITS: AtomicUsize = AtomicUsize::new(0);
+        static DEINITS: AtomicUsize = AtomicUsize::new(0);
+        fn init_hook() {
+            INITS.fetch_add(1, Ordering::Relaxed);
+        }
+        fn deinit_hook() {
+            DEINITS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
+        let hooks = crate::__hooks!(on_init: init_hook, on_deinit: deinit_hook);
+        unsafe {
+            let reg = register(&raw const arg, &[], &[], &[], hooks);
+            assert!((*reg).error_msg.is_null());
+            assert_eq!((*reg).protocol, vef_protocol_t_VEF_PROTOCOL_5);
+            // Call through the registration, the way the server does.
+            (*reg).on_init.unwrap()();
+            (*reg).on_deinit.unwrap()();
+            free_registration(reg);
+        }
+        assert_eq!(INITS.load(Ordering::Relaxed), 1);
+        assert_eq!(DEINITS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn register_without_hooks_leaves_them_null() {
+        let arg = register_arg(TARGET_PROTOCOL);
+        unsafe {
+            let reg = register(&raw const arg, &[], &[], &[], None);
+            assert!((*reg).on_init.is_none());
+            assert!((*reg).on_deinit.is_none());
+            free_registration(reg);
+        }
+    }
+
+    #[test]
+    fn dispatch_hook_catches_a_panic() {
+        // Reaching the end is the test: the panic didn't unwind out.
+        dispatch_hook("test: on_init", || panic!("hook panicked"));
     }
 
     #[test]
@@ -4066,7 +4260,7 @@ mod tests {
         #[allow(clippy::ptr_as_ptr)]
         let funcs = [crate::func!(echo, "count", [] -> Type::Int, max_result_length: 64)];
         unsafe {
-            let reg = register(&raw const arg, &funcs, &[], &[]);
+            let reg = register(&raw const arg, &funcs, &[], &[], None);
             assert!(!(*reg).error_msg.is_null());
             let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
             assert!(
@@ -4082,7 +4276,7 @@ mod tests {
     #[test]
     fn register_with_null_arg_skips_gate() {
         unsafe {
-            let reg = register(std::ptr::null(), &[], &[], &[]);
+            let reg = register(std::ptr::null(), &[], &[], &[], None);
             assert!((*reg).error_msg.is_null());
             assert_eq!((*reg).protocol, TARGET_PROTOCOL);
             free_registration(reg);

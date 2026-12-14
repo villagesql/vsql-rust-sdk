@@ -1,0 +1,13 @@
+[package]
+name = "vsql_lifecycle"
+version = "0.1.0"
+edition = "2021"
+description = "Example VillageSQL extension: on_init and on_deinit hooks"
+license = "GPL-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+villagesql = { path = "../../villagesql" }

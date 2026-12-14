@@ -588,6 +588,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vsql_lifecycle"
+version = "0.1.0"
+dependencies = [
+ "villagesql",
+]
+
+[[package]]
 name = "vsql_max_result_length"
 version = "0.1.0"
 dependencies = [
