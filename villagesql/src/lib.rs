@@ -1752,6 +1752,7 @@ unsafe fn build_registration(
             from_binary_vdf_name: t.descriptor.from_binary_vdf_name,
             to_binary_vdf_name: std::ptr::null(),
             collect_aggregate_vdf_name: std::ptr::null(),
+            binary_primary: false,
         })));
     }
     let type_count = u32::try_from(type_ptrs.len()).expect("type count exceeds u32");

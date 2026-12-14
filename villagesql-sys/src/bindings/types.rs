@@ -730,10 +730,11 @@ pub struct vef_type_desc_t {
     pub from_binary_vdf_name: *const ::std::os::raw::c_char,
     pub to_binary_vdf_name: *const ::std::os::raw::c_char,
     pub collect_aggregate_vdf_name: *const ::std::os::raw::c_char,
+    pub binary_primary: bool,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of vef_type_desc_t"][::std::mem::size_of::<vef_type_desc_t>() - 168usize];
+    ["Size of vef_type_desc_t"][::std::mem::size_of::<vef_type_desc_t>() - 176usize];
     ["Alignment of vef_type_desc_t"][::std::mem::align_of::<vef_type_desc_t>() - 8usize];
     ["Offset of field: vef_type_desc_t::protocol"]
         [::std::mem::offset_of!(vef_type_desc_t, protocol) - 0usize];
@@ -777,6 +778,8 @@ const _: () = {
         [::std::mem::offset_of!(vef_type_desc_t, to_binary_vdf_name) - 152usize];
     ["Offset of field: vef_type_desc_t::collect_aggregate_vdf_name"]
         [::std::mem::offset_of!(vef_type_desc_t, collect_aggregate_vdf_name) - 160usize];
+    ["Offset of field: vef_type_desc_t::binary_primary"]
+        [::std::mem::offset_of!(vef_type_desc_t, binary_primary) - 168usize];
 };
 pub type vef_extension_init_func_t = ::std::option::Option<unsafe extern "C" fn()>;
 pub type vef_extension_deinit_func_t = ::std::option::Option<unsafe extern "C" fn()>;
