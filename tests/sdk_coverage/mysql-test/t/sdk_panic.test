@@ -32,10 +32,14 @@ UPDATE t1 SET c = '5' WHERE id =5;
 --error ER_UDF_ERROR
 SELECT counter::compare(counter::from_string('68'), counter::from_string('68'));
 
-# TODO(villagesql-general): no error reported to client
 --echo # 4. Panic: from counter_hash on SELECT
 INSERT INTO t1 VALUES (6, '666', 'true');
+# Servers before #1569 return rows; newer ones raise the error.
+# TODO: drop disable_result_log once CI's devserver includes #1569.
+--disable_result_log
+--error 0,ER_VILLAGESQL_GENERIC_ERROR
 SELECT sum(id), c FROM t1 GROUP BY c ORDER BY c;
+--enable_result_log
 
 --echo # get copy of hash error
 --source include/villagesql/decode_failure_log_print.inc
