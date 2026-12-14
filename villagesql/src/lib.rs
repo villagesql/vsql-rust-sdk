@@ -88,6 +88,7 @@ use std::collections::HashMap;
 use std::ffi::c_char;
 use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock};
 use villagesql_sys::{
     vef_func_desc_t, vef_postrun_args_t, vef_prerun_args_t, vef_prerun_result_t, vef_protocol_t,
@@ -1068,11 +1069,43 @@ unsafe fn report_panic(
 }
 
 /// Convert raw Protocol-3 VDF arguments into a `&[InValue]` slice and call `f`.
+/// Refuses with an error if the extension's `on_init` panicked.
 ///
 /// # Safety
 /// `args` and `result` must be valid for the duration of the call.
 #[doc(hidden)]
 pub unsafe fn dispatch_vdf(
+    f: fn(&[InValue]) -> VdfReturn,
+    args: *mut vef_vdf_args_t,
+    result: *mut vef_vdf_result_t,
+) {
+    if report_init_failure(&mut *result) {
+        return;
+    }
+    run_vdf(f, args, result);
+}
+
+/// [`dispatch_vdf`] for a type's `compare` and `hash`, without the `on_init`
+/// check: the server reads a compare error as "equal" and mis-sorts silently,
+/// which is worse than running these pure byte functions as usual.
+///
+/// # Safety
+/// `args` and `result` must be valid for the duration of the call.
+#[doc(hidden)]
+pub unsafe fn dispatch_type_op(
+    f: fn(&[InValue]) -> VdfReturn,
+    args: *mut vef_vdf_args_t,
+    result: *mut vef_vdf_result_t,
+) {
+    run_vdf(f, args, result);
+}
+
+/// The body [`dispatch_vdf`] and [`dispatch_type_op`] share. A panic reports
+/// as `dispatch_vdf` for both, so existing error messages don't change.
+///
+/// # Safety
+/// `args` and `result` must be valid for the duration of the call.
+unsafe fn run_vdf(
     f: fn(&[InValue]) -> VdfReturn,
     args: *mut vef_vdf_args_t,
     result: *mut vef_vdf_result_t,
@@ -1098,6 +1131,9 @@ pub unsafe fn dispatch_from_string(
     args: *mut vef_vdf_args_t,
     result: *mut vef_vdf_result_t,
 ) {
+    if report_init_failure(&mut *result) {
+        return;
+    }
     let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let ret = match read_in_values(&*args) {
             Ok(in_values) => f(&in_values),
@@ -1120,6 +1156,9 @@ pub unsafe fn dispatch_prerun<T>(
     args: *mut vef_prerun_args_t,
     result: *mut vef_prerun_result_t,
 ) {
+    if report_init_failure_prerun(result) {
+        return;
+    }
     let protocol = ctx.as_ref().map_or(MIN_PROTOCOL, |c| c.protocol);
     let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         f(
@@ -1196,6 +1235,62 @@ pub struct LifecycleHooks {
     pub on_deinit: extern "C" fn(),
 }
 
+/// Set when the extension's `on_init` panicked. Cleared by `on_deinit`. Each
+/// extension's library links its own copy of the SDK, so each has its own flag.
+static INIT_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// The error every entry point returns after `on_init` panicked.
+const INIT_PANIC_MSG: &str = "the extension's on_init panicked. See the server error log";
+
+/// Run a load or unload hook. It returns nothing, so catch a panic so it can't
+/// unwind into the server, and name the hook on stderr. True if it panicked.
+fn run_hook(hook: &str, f: fn()) -> bool {
+    let panicked = std::panic::catch_unwind(f).is_err();
+    if panicked {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "villagesql: {hook} panicked");
+    }
+    panicked
+}
+
+/// Run `on_init`. A panic sets [`INIT_FAILED`], so later calls report it.
+#[doc(hidden)]
+pub fn dispatch_on_init(hook: &str, f: fn()) {
+    INIT_FAILED.store(run_hook(hook, f), Ordering::Relaxed);
+}
+
+/// Run `on_deinit`, then clear [`INIT_FAILED`] so a reinstall starts clean.
+#[doc(hidden)]
+pub fn dispatch_on_deinit(hook: &str, f: fn()) {
+    run_hook(hook, f);
+    INIT_FAILED.store(false, Ordering::Relaxed);
+}
+
+/// If `on_init` panicked, write the error into `result` and return true.
+///
+/// # Safety
+/// `result` must be valid, with a writable `error_msg`.
+unsafe fn report_init_failure(result: &mut vef_vdf_result_t) -> bool {
+    let failed = INIT_FAILED.load(Ordering::Relaxed);
+    if failed {
+        write_result(VdfReturn::Error(INIT_PANIC_MSG.to_string()), result);
+    }
+    failed
+}
+
+/// [`report_init_failure`] for prerun. Prerun runs once per statement, so
+/// failing it here also keeps every row, and an aggregate's steps, from running.
+///
+/// # Safety
+/// `result` must be valid for the duration of the call.
+unsafe fn report_init_failure_prerun(result: *mut vef_prerun_result_t) -> bool {
+    let failed = INIT_FAILED.load(Ordering::Relaxed);
+    if failed {
+        PrerunResult::<()>::from_raw(result).error(INIT_PANIC_MSG);
+    }
+    failed
+}
+
 /// Run an `on_init` or `on_deinit` hook. The hook returns nothing, so a panic
 /// has nowhere to be reported. Catch it so it can't unwind into the server,
 /// and name the hook on stderr.
@@ -1216,6 +1311,9 @@ pub unsafe fn dispatch_agg_prerun<T: Default>(
     _args: *mut vef_prerun_args_t,
     result: *mut vef_prerun_result_t,
 ) {
+    if report_init_failure_prerun(result) {
+        return;
+    }
     let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         PrerunResult::<AggState<T>>::from_raw(result).set_state(AggState {
             poisoned: false,
@@ -1325,6 +1423,9 @@ pub unsafe fn dispatch_from_string_typed<P>(
 ) {
     let args = &*args;
     let result = &mut *result;
+    if report_init_failure(result) {
+        return;
+    }
 
     // Pull the sole STRING argument out of the raw arg array. A NULL or missing
     // argument yields a NULL result. Anything else is a usage error.
@@ -1380,6 +1481,9 @@ pub unsafe fn dispatch_from_binary_typed<P>(
     result: *mut vef_vdf_result_t,
 ) {
     let result = &mut *result;
+    if report_init_failure(result) {
+        return;
+    }
 
     // The sole BINARY argument. A NULL or missing argument yields a NULL
     // result. Anything else is a usage error.
@@ -1485,6 +1589,9 @@ pub unsafe fn dispatch_intrinsic_default_typed<P>(
     result: *mut vef_vdf_result_t,
 ) {
     let result = &mut *result;
+    if report_init_failure(result) {
+        return;
+    }
 
     let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         // The type params ride on the custom result slot, as with from_string.
@@ -1519,6 +1626,9 @@ pub unsafe fn dispatch_intrinsic_default(
     result: *mut vef_vdf_result_t,
 ) {
     let result = &mut *result;
+    if report_init_failure(result) {
+        return;
+    }
 
     let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let ret = match default_fn() {
@@ -1993,7 +2103,8 @@ macro_rules! custom {
 /// They come as a pair, `on_init:` first; give `on_deinit:` an empty fn if
 /// there's nothing to tear down. Hooks need VEF protocol 5 (`VillageSQL`
 /// 0.0.8+). A hook can't report an error: a panic is caught and printed to
-/// stderr, and the extension's functions still run.
+/// stderr. After a panic in `on_init:`, the extension's functions return an
+/// error until it is reinstalled.
 ///
 /// ```no_run
 /// # use villagesql::{InValue, VdfReturn};
@@ -2127,10 +2238,10 @@ macro_rules! __hooks {
     // Both hooks, in order.
     (on_init: $init:path, on_deinit: $deinit:path $(,)?) => {{
         extern "C" fn __vsql_on_init() {
-            $crate::dispatch_hook(concat!(env!("CARGO_PKG_NAME"), ": on_init"), $init);
+            $crate::dispatch_on_init(concat!(env!("CARGO_PKG_NAME"), ": on_init"), $init);
         }
         extern "C" fn __vsql_on_deinit() {
-            $crate::dispatch_hook(concat!(env!("CARGO_PKG_NAME"), ": on_deinit"), $deinit);
+            $crate::dispatch_on_deinit(concat!(env!("CARGO_PKG_NAME"), ": on_deinit"), $deinit);
         }
         ::core::option::Option::Some($crate::LifecycleHooks {
             on_init: __vsql_on_init,
@@ -2803,7 +2914,7 @@ macro_rules! __vsql_type_vdfs {
                 args: *mut $crate::sys::vef_vdf_args_t,
                 result: *mut $crate::sys::vef_vdf_result_t,
             ) {
-                $crate::dispatch_vdf([< __vsql_compare_vdf_ $cmp_fn >], args, result);
+                $crate::dispatch_type_op([< __vsql_compare_vdf_ $cmp_fn >], args, result);
             }
             static [< __VSQL_COMPARE_PARAMS_ $cmp_fn:upper >]: &[$crate::Type] = &[
                 $crate::custom!($type_name),
@@ -2858,7 +2969,7 @@ macro_rules! __vsql_type_vdfs {
                     args: *mut $crate::sys::vef_vdf_args_t,
                     result: *mut $crate::sys::vef_vdf_result_t,
                 ) {
-                    $crate::dispatch_vdf([< __vsql_hash_vdf_ $hash_fn >], args, result);
+                    $crate::dispatch_type_op([< __vsql_hash_vdf_ $hash_fn >], args, result);
                 }
                 static [< __VSQL_HASH_PARAMS_ $hash_fn:upper >]: &[$crate::Type] =
                     &[$crate::custom!($type_name)];
@@ -3077,7 +3188,7 @@ macro_rules! __vsql_type_vdfs_typed {
                 args: *mut $crate::sys::vef_vdf_args_t,
                 result: *mut $crate::sys::vef_vdf_result_t,
             ) {
-                $crate::dispatch_vdf([< __vsql_compare_vdf_ $cmp_fn >], args, result);
+                $crate::dispatch_type_op([< __vsql_compare_vdf_ $cmp_fn >], args, result);
             }
             static [< __VSQL_COMPARE_PARAMS_ $cmp_fn:upper >]: &[$crate::Type] = &[
                 $crate::custom!($type_name),
@@ -3105,7 +3216,7 @@ macro_rules! __vsql_type_vdfs_typed {
                     args: *mut $crate::sys::vef_vdf_args_t,
                     result: *mut $crate::sys::vef_vdf_result_t,
                 ) {
-                    $crate::dispatch_vdf([< __vsql_hash_vdf_ $hash_fn >], args, result);
+                    $crate::dispatch_type_op([< __vsql_hash_vdf_ $hash_fn >], args, result);
                 }
                 static [< __VSQL_HASH_PARAMS_ $hash_fn:upper >]: &[$crate::Type] =
                     &[$crate::custom!($type_name)];
@@ -4248,9 +4359,9 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_hook_catches_a_panic() {
+    fn run_hook_catches_a_panic() {
         // Reaching the end is the test: the panic didn't unwind out.
-        dispatch_hook("test: on_init", || panic!("hook panicked"));
+        run_hook("test: on_init", || panic!("hook panicked"));
     }
 
     #[test]
@@ -4298,5 +4409,112 @@ mod tests {
         assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_VALUE);
         assert_eq!(result.actual_len, 3);
         assert_eq!(buf[..3], [1, 2, 3]);
+    }
+
+    // on_init poison tests:
+
+    /// Serializes tests that set or read `INIT_FAILED`, a process-wide flag.
+    static INIT_FLAG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Holds `INIT_FLAG_LOCK`, and clears the flag on drop, even if a test fails.
+    struct InitFlagGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+    impl Drop for InitFlagGuard {
+        fn drop(&mut self) {
+            INIT_FAILED.store(false, Ordering::Relaxed);
+        }
+    }
+
+    fn lock_init_flag() -> InitFlagGuard {
+        InitFlagGuard(
+            INIT_FLAG_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// A VDF dispatcher: `dispatch_vdf` or `dispatch_type_op`.
+    type VdfDispatch =
+        unsafe fn(fn(&[InValue]) -> VdfReturn, *mut vef_vdf_args_t, *mut vef_vdf_result_t);
+
+    /// Call a function that returns 42 through `dispatch`. `Ok` is the value,
+    /// `Err` the error message.
+    fn call_forty_two(dispatch: VdfDispatch) -> Result<i64, String> {
+        fn forty_two(_args: &[InValue]) -> VdfReturn {
+            VdfReturn::int(42)
+        }
+        let mut val = string_invalue(b"x");
+        let mut ptrs = [std::ptr::from_mut(&mut val)];
+        let mut msg = [0 as c_char; VEF_MAX_ERROR_LEN as usize];
+        // SAFETY: all-zero args and result are valid. We point them at live data.
+        let mut args: vef_vdf_args_t = unsafe { std::mem::zeroed() };
+        args.value_count = 1;
+        args.__bindgen_anon_1.values = ptrs.as_mut_ptr();
+        let mut result: vef_vdf_result_t = unsafe { std::mem::zeroed() };
+        result.error_msg = msg.as_mut_ptr();
+        unsafe {
+            dispatch(forty_two, &raw mut args, &raw mut result);
+            if result.type_ == vef_return_value_type_t_VEF_RESULT_ERROR {
+                Err(std::ffi::CStr::from_ptr(msg.as_ptr())
+                    .to_string_lossy()
+                    .into_owned())
+            } else {
+                Ok(result.__bindgen_anon_1.int_value)
+            }
+        }
+    }
+
+    #[test]
+    fn on_init_panic_sets_the_flag_and_on_deinit_clears_it() {
+        let _guard = lock_init_flag();
+        dispatch_on_init("test: on_init", || panic!("hook panicked"));
+        assert!(INIT_FAILED.load(Ordering::Relaxed));
+        dispatch_on_deinit("test: on_deinit", || {});
+        assert!(!INIT_FAILED.load(Ordering::Relaxed));
+        // A clean on_init also clears a flag left set, even with no on_deinit.
+        INIT_FAILED.store(true, Ordering::Relaxed);
+        dispatch_on_init("test: on_init", || {});
+        assert!(!INIT_FAILED.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn init_failure_refuses_functions_but_not_compare_or_hash() {
+        let _guard = lock_init_flag();
+        assert_eq!(call_forty_two(dispatch_vdf), Ok(42));
+        INIT_FAILED.store(true, Ordering::Relaxed);
+        assert_eq!(
+            call_forty_two(dispatch_vdf),
+            Err(INIT_PANIC_MSG.to_string())
+        );
+        assert_eq!(call_forty_two(dispatch_type_op), Ok(42));
+    }
+
+    #[test]
+    fn init_failure_fails_prerun_without_allocating_state() {
+        fn setup(_args: PrerunArgs, out: PrerunResult<i64>) {
+            out.set_state(0);
+        }
+        let _guard = lock_init_flag();
+        INIT_FAILED.store(true, Ordering::Relaxed);
+        let mut msg = [0 as c_char; VEF_MAX_ERROR_LEN as usize];
+        // SAFETY: an all-zero result is valid. Prerun returns before reading args.
+        let mut result: vef_prerun_result_t = unsafe { std::mem::zeroed() };
+        result.error_msg = msg.as_mut_ptr();
+        unsafe {
+            dispatch_prerun::<i64>(
+                setup,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                &raw mut result,
+            );
+            assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
+            assert_eq!(
+                std::ffi::CStr::from_ptr(msg.as_ptr()).to_str(),
+                Ok(INIT_PANIC_MSG)
+            );
+            assert!(result.user_data.is_null(), "no state when prerun refuses");
+            dispatch_agg_prerun::<i64>(std::ptr::null_mut(), &raw mut result);
+            assert!(result.user_data.is_null(), "no agg state either");
+        }
     }
 }

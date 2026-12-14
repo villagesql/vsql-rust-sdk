@@ -1,0 +1,5 @@
+{
+  "name": "init_panic",
+  "version": "0.1.0",
+  "description": "Test extension: on_init panics, so the SDK must refuse every call"
+}

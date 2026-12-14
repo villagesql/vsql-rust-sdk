@@ -19,6 +19,7 @@ members = [
     "examples/vsql_varargs",
     "examples/vsql_varlen",
     "tests/sdk_coverage",
+    "tests/init_panic",
     "examples/vsql_thread_worker",
 ]
 default-members = [
@@ -41,5 +42,6 @@ default-members = [
     "examples/vsql_varargs",
     "examples/vsql_varlen",
     "tests/sdk_coverage",
+    "tests/init_panic",
 ]
 resolver = "2"

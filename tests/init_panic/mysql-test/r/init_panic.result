@@ -1,0 +1,26 @@
+# INSTALL succeeds: on_init has no way to fail it
+INSTALL EXTENSION init_panic;
+# A plain function is refused
+SELECT answer();
+ERROR HY000: VDF error in function 'answer': the extension's on_init panicked. See the server error log
+# An aggregate is refused at prerun, before any row runs
+CREATE TABLE t (v INT);
+INSERT INTO t VALUES (1), (2);
+SELECT total(v) FROM t;
+ERROR HY000: Can't initialize function 'total'; the extension's on_init panicked. See the server error log
+DROP TABLE t;
+# The panic is named in the server error log
+Pattern "villagesql: init_panic: on_init panicked" found
+UNINSTALL EXTENSION init_panic;
+# Without the marker, a reinstall recovers: on_deinit cleared the flag
+INSTALL EXTENSION init_panic;
+SELECT answer();
+answer()
+42
+CREATE TABLE t (v INT);
+INSERT INTO t VALUES (1), (2);
+SELECT total(v) FROM t;
+total(v)
+3
+DROP TABLE t;
+UNINSTALL EXTENSION init_panic;
