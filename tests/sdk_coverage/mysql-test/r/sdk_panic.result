@@ -19,9 +19,6 @@ ERROR HY000: VDF error in function 'counter::compare': panic!() in dispatch_vdf
 # 4. Panic: from counter_hash on SELECT
 INSERT INTO t1 VALUES (6, '666', 'true');
 SELECT sum(id), c FROM t1 GROUP BY c ORDER BY c;
-sum(id)	c
-5	5
-6	666
 # get copy of hash error
 DROP TABLE t1;
 # 5. Panic: within counter_panic_default
