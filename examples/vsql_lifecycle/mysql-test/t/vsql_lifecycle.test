@@ -30,8 +30,13 @@ UNINSTALL EXTENSION vsql_lifecycle;
 --echo # Reinstall: on_init runs again and starts from a clean state
 INSTALL EXTENSION vsql_lifecycle;
 SELECT load_count();
+
+--echo # Restart: on_deinit runs at shutdown and on_init at startup
+--source include/restart_mysqld.inc
+--cat_file $marker
+SELECT load_count();
 UNINSTALL EXTENSION vsql_lifecycle;
 
---echo # The marker records a second on_init / on_deinit pair
+--echo # The marker records the final on_deinit
 --cat_file $marker
 --remove_file $marker
