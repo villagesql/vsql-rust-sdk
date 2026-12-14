@@ -1086,8 +1086,9 @@ pub unsafe fn dispatch_vdf(
 }
 
 /// [`dispatch_vdf`] for a type's `compare` and `hash`, without the `on_init`
-/// check: the server reads a compare error as "equal" and mis-sorts silently,
-/// which is worse than running these pure byte functions as usual.
+/// check. On released servers and on background threads, the server turns a
+/// compare error into "equal", which gives wrong results. Hash goes with
+/// compare so sorting and grouping behave alike.
 ///
 /// # Safety
 /// `args` and `result` must be valid for the duration of the call.
