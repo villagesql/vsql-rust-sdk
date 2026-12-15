@@ -1,0 +1,39 @@
+# init_panic's on_init panics on purpose while a marker file exists. The hook
+# can't report it, so INSTALL succeeds, but every call into the extension must
+# then fail with the SDK's error rather than run without its setup. The path
+# must match panic_marker() in src/lib.rs.
+
+--let $marker = $MYSQL_TMP_DIR/init_panic.panic
+--write_file $marker
+EOF
+
+--echo # INSTALL succeeds: on_init has no way to fail it
+INSTALL EXTENSION init_panic;
+
+--echo # A plain function is refused
+--error ER_UDF_ERROR
+SELECT answer();
+
+--echo # An aggregate is refused at prerun, before any row runs
+CREATE TABLE t (v INT);
+INSERT INTO t VALUES (1), (2);
+--error ER_CANT_INITIALIZE_UDF
+SELECT total(v) FROM t;
+DROP TABLE t;
+
+--echo # The panic is named in the server error log
+--let SEARCH_FILE = $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let SEARCH_PATTERN = villagesql: init_panic: on_init panicked
+--source include/search_pattern.inc
+
+UNINSTALL EXTENSION init_panic;
+
+--echo # Without the marker, a reinstall recovers: on_deinit cleared the flag
+--remove_file $marker
+INSTALL EXTENSION init_panic;
+SELECT answer();
+CREATE TABLE t (v INT);
+INSERT INTO t VALUES (1), (2);
+SELECT total(v) FROM t;
+DROP TABLE t;
+UNINSTALL EXTENSION init_panic;

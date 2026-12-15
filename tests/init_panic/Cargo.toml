@@ -1,0 +1,12 @@
+[package]
+name = "init_panic"
+version = "0.1.0"
+edition = "2021"
+description = "Test extension: on_init panics, so the SDK must refuse every call"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+villagesql = { path = "../../villagesql" }

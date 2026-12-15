@@ -141,6 +141,8 @@ jobs:
         include:
           - name: sdk_coverage
             dir: tests/sdk_coverage
+          - name: init_panic
+            dir: tests/init_panic
           - name: vsql_agg_sum
             dir: examples/vsql_agg_sum
           - name: vsql_binary
