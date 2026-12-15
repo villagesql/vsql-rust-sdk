@@ -3472,7 +3472,9 @@ macro_rules! __vsql_type_vdfs_typed {
 /// See `examples/vsql_binary`.
 ///
 /// With a `to_binary:` key, `<type>::to_binary` gives a value back in its binary
-/// form. The server never calls it itself: only an explicit call uses it.
+/// form. The server never calls it itself: only an explicit call uses it. On
+/// `VillageSQL` 0.0.8 its result is limited to 1024 bytes, and a longer value
+/// fails the statement.
 ///
 /// # Optional keys
 ///
@@ -3699,7 +3701,7 @@ macro_rules! custom_type {
 /// | Key | Meaning |
 /// |---|---|
 /// | `from_binary:` | `fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>`, the encode from the type's binary form, with the same contract as `encode:`. Goes right after `params_to_strings:`. Needs VEF protocol 5. |
-/// | `to_binary:` | `fn(&[u8], &P) -> Result<Vec<u8>, String>`, the decode to the type's binary form, with the same contract as `decode:`. Goes right after `from_binary:`. Needs VEF protocol 5. |
+/// | `to_binary:` | `fn(&[u8], &P) -> Result<Vec<u8>, String>`, the decode to the type's binary form, with the same contract as `decode:`. Goes right after `from_binary:`. Needs VEF protocol 5. On `VillageSQL` 0.0.8 the result is limited to 1024 bytes. |
 /// | `hash:` | `fn(&[u8], &P) -> usize`. Required in practice for floating-point data — see [`custom_type!`]. |
 /// | `default:` | The type's default value, as a text literal |
 /// | `intrinsic_default_fn:` | `fn(&P) -> Result<String, String>`, computed per parameter set |
