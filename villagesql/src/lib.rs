@@ -4591,7 +4591,7 @@ mod tests {
         let mut no_values: [*mut villagesql_sys::vef_invalue_t; 0] = [];
         args.__bindgen_anon_1.values = no_values.as_mut_ptr();
         args.user_data = std::ptr::from_mut(&mut calls).cast();
-        unsafe { dispatch_vdf_with_state::<i64>(row, &mut args, &mut result) };
+        unsafe { dispatch_vdf_with_state::<i64>(row, &raw mut args, &raw mut result) };
         assert_eq!(calls, 1);
         assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
         let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) };
