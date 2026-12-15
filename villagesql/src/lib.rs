@@ -516,6 +516,10 @@ impl VdfReturn {
     /// buffer and calls the function again for that row, so the function runs
     /// twice. A value longer than `max_allowed_packet` gives a warning and NULL,
     /// as with built-in string functions.
+    ///
+    /// A `state:` row function is the exception: a second call would update its
+    /// state twice, so a value longer than the buffer is an error. Size the
+    /// buffer in prerun with [`PrerunResult::request_buffer_size`].
     pub fn string(s: impl Into<std::string::String>) -> Self {
         Self::String(s.into())
     }
@@ -541,7 +545,8 @@ impl VdfReturn {
 
     /// Return raw bytes as SQL BINARY. A value longer than the result buffer
     /// (`buffer_size:` in [`func!`]) makes the server grow the buffer and call
-    /// the function again, as for [`VdfReturn::string`]. Older code used this
+    /// the function again, as for [`VdfReturn::string`], except in a `state:`
+    /// row function, where it is an error. Older code used this
     /// for custom types. That still works, but prefer [`VdfReturn::custom`]
     /// there.
     #[must_use]
@@ -1187,7 +1192,8 @@ pub unsafe fn dispatch_vdf_with_state<T>(
             Ok(in_values) => f(state, &in_values),
             Err(msg) => VdfReturn::Error(msg),
         };
-        write_result(ret, &mut *result);
+        // A retry would run `f` again on the same state, so don't grow.
+        write_result_as(ret, Overflow::ErrorInStatefulFn, &mut *result);
     }));
     report_panic(&panic_result, "dispatch_vdf_with_state", &mut *result);
 }
@@ -1576,6 +1582,10 @@ enum Overflow {
     /// `int_to_params`, and `resolve_params`, which the server reads into a fixed
     /// 1024-byte buffer.
     Error,
+    /// Fail with an error that points at [`PrerunResult::request_buffer_size`].
+    /// For a `state:` row function: a second call would run it again on the
+    /// same state, so a counter or accumulator would advance twice for one row.
+    ErrorInStatefulFn,
 }
 
 /// Write `bytes` into the server's result buffer `buf` (capacity `max`) and mark
@@ -1600,8 +1610,13 @@ unsafe fn write_bytes(
         result.actual_len = bytes.len();
         result.type_ = vef_return_value_type_t_VEF_RESULT_VALUE;
     } else {
+        let hint = if overflow == Overflow::ErrorInStatefulFn {
+            "; request a larger buffer in prerun with request_buffer_size"
+        } else {
+            ""
+        };
         let msg = format!(
-            "result of {} bytes exceeds the {max}-byte buffer",
+            "result of {} bytes exceeds the {max}-byte buffer{hint}",
             bytes.len()
         );
         result.type_ = vef_return_value_type_t_VEF_RESULT_ERROR;
@@ -2242,7 +2257,7 @@ macro_rules! __hooks {
 ///
 /// | Key | Meaning | Default |
 /// |---|---|---|
-/// | `buffer_size:` | Bytes the server first reserves for the result. `0` asks for the server default. A longer result makes the server grow the buffer and call the function again. | `0` |
+/// | `buffer_size:` | Bytes the server first reserves for the result. `0` asks for the server default. A longer result makes the server grow the buffer and call the function again, or is an error for a `state:` function. | `0` |
 /// | `deterministic:` | Whether the same arguments always give the same answer. | `false` |
 /// | `max_result_length:` | Longest STRING result in characters, or BINARY result in bytes, so a stored result isn't truncated. Only for a STRING or BINARY return; needs VEF protocol 5. | `0` |
 ///
@@ -2264,7 +2279,8 @@ macro_rules! __hooks {
 ///
 /// Prefer computing `buffer_size` from the data rather than writing a round number.
 /// Too small a buffer still works, but a row whose result doesn't fit runs the
-/// function twice.
+/// function twice. A `state:` function can't run twice, so its result must fit:
+/// size its buffer in prerun with [`PrerunResult::request_buffer_size`].
 ///
 /// # Carrying state across a statement
 ///
@@ -4557,5 +4573,32 @@ mod tests {
                 "result of 10 bytes exceeds the 4-byte buffer"
             );
         }
+    }
+
+    // A `state:` row function's long result is an error, with a hint, so the
+    // server never calls it twice on the same state.
+    #[test]
+    fn long_stateful_result_is_an_error_with_a_hint() {
+        fn row(calls: &mut i64, _: &[InValue]) -> VdfReturn {
+            *calls += 1;
+            VdfReturn::string("abcdefghij")
+        }
+        let mut calls = 0i64;
+        let mut buf = [0u8; 4];
+        let mut err = [0 as std::ffi::c_char; VEF_MAX_ERROR_LEN as usize];
+        let mut result = result_over(&mut buf, &mut err);
+        let mut args: vef_vdf_args_t = unsafe { std::mem::zeroed() };
+        let mut no_values: [*mut villagesql_sys::vef_invalue_t; 0] = [];
+        args.__bindgen_anon_1.values = no_values.as_mut_ptr();
+        args.user_data = std::ptr::from_mut(&mut calls).cast();
+        unsafe { dispatch_vdf_with_state::<i64>(row, &mut args, &mut result) };
+        assert_eq!(calls, 1);
+        assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
+        let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) };
+        assert_eq!(
+            msg.to_str().unwrap(),
+            "result of 10 bytes exceeds the 4-byte buffer; \
+             request a larger buffer in prerun with request_buffer_size"
+        );
     }
 }
