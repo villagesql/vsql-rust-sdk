@@ -19,12 +19,11 @@ use villagesql::{InValue, VdfReturn};
 /// The keyring capability instance, declared `static` for the extension's life.
 static KEYRING: KeyringCapability = KeyringCapability::new();
 
-/// Size of `keyring_read`'s SQL result buffer. `read_to_vec` reads a secret of
-/// any size, but the result buffer is fixed when the function is registered, so a
-/// secret longer than this is returned as a SQL error rather than truncated.
+/// Starting size of `keyring_read`'s SQL result buffer. A longer secret still
+/// comes back whole: the server grows the buffer and calls `keyring_read` again.
 /// Larger than `read_to_vec`'s 4096-byte first read, so the MTR test can return
 /// a secret that needed a resize and retry.
-const MAX_RESULT_LEN: usize = 8192;
+const RESULT_BUFFER_LEN: usize = 8192;
 
 /// A STRING argument as an owned C string. `None` for SQL NULL, a missing arg,
 /// a non-string, or a string with an interior NUL (which can't be a C string).
@@ -59,8 +58,7 @@ fn keyring_store_impl(args: &[InValue]) -> VdfReturn {
 ///
 /// Reads the secret stored under `data_id`. Returns the value on success, or NULL
 /// if `data_id` is missing/NULL, the key doesn't exist, the capability is
-/// unavailable, or the secret isn't valid UTF-8 text. A secret longer than
-/// [`MAX_RESULT_LEN`] is a SQL error.
+/// unavailable, or the secret isn't valid UTF-8 text.
 fn keyring_read_impl(args: &[InValue]) -> VdfReturn {
     let Some(data_id) = arg_cstr(args.first()) else {
         return VdfReturn::null();
@@ -86,7 +84,7 @@ villagesql::extension! {
         villagesql::func!(
             keyring_read_impl, "keyring_read",
             [villagesql::Type::String, villagesql::Type::String] -> villagesql::Type::String,
-            buffer_size: MAX_RESULT_LEN
+            buffer_size: RESULT_BUFFER_LEN
         ),
     ],
     requires: [

@@ -32,13 +32,17 @@ LENGTH(vsql_keyring.keyring_read('vsql_big_key', NULL))
 SELECT vsql_keyring.keyring_read('vsql_big_key', NULL) = REPEAT('a', 5000);
 vsql_keyring.keyring_read('vsql_big_key', NULL) = REPEAT('a', 5000)
 1
-# A 9000-byte secret reads fine but doesn't fit keyring_read's 8192-byte
-# result buffer, so it is a SQL error rather than a truncated value
+# A 9000-byte secret doesn't fit keyring_read's 8192-byte result buffer:
+# the server grows the buffer and calls keyring_read again
 SELECT vsql_keyring.keyring_store('vsql_huge_key', NULL, REPEAT('b', 9000));
 vsql_keyring.keyring_store('vsql_huge_key', NULL, REPEAT('b', 9000))
 0
-SELECT vsql_keyring.keyring_read('vsql_huge_key', NULL);
-ERROR HY000: VDF error in function 'keyring_read': result of 9000 bytes exceeds the 8192-byte buffer. Declare a larger buffer_size in func!
+SELECT LENGTH(vsql_keyring.keyring_read('vsql_huge_key', NULL));
+LENGTH(vsql_keyring.keyring_read('vsql_huge_key', NULL))
+9000
+SELECT vsql_keyring.keyring_read('vsql_huge_key', NULL) = REPEAT('b', 9000);
+vsql_keyring.keyring_read('vsql_huge_key', NULL) = REPEAT('b', 9000)
+1
 UNINSTALL EXTENSION vsql_keyring;
 RESET PERSIST vsql_allow_preview_extensions;
 # ----------------------------------------------------------------------
