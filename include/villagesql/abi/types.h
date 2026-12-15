@@ -227,6 +227,8 @@ typedef enum : unsigned int {
                    //   INTO an array variable).
                    // + binary_primary on vef_type_desc_t: a type may make its
                    //   binary form the primary form.
+                   // + A VDF's STRING result that is not valid utf8mb4 fails
+                   //   the statement; earlier protocols pass its bytes through.
 } vef_protocol_t;
 
 // This is the protocol version of these headers: the version the server
@@ -1128,6 +1130,10 @@ typedef struct {
   // TYPE::from_string(). A type that sets it must also name
   // from_binary_vdf_name and to_binary_vdf_name. false keeps the text form
   // primary.
+  //
+  // The choice is permanent for the type: ALTER EXTENSION ... VERSION refuses a
+  // version that turns binary_primary on or off for a type it keeps, since it
+  // would change what existing clients and dumps mean for the type's values.
   //
   // Read only when protocol >= VEF_PROTOCOL_6. Appended after
   // collect_aggregate_vdf_name so earlier offsets are unchanged.
