@@ -1,0 +1,20 @@
+INSTALL EXTENSION binary_primary;
+# The flag raises the extension to protocol 6 and reaches the server
+SELECT NEGOTIATED_PROTOCOL,
+JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].name') AS type_name,
+JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].binary_primary') AS binary_primary,
+JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].from_binary_vdf') AS from_binary,
+JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].to_binary_vdf') AS to_binary
+FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION
+WHERE EXTENSION_NAME = 'binary_primary';
+NEGOTIATED_PROTOCOL	type_name	binary_primary	from_binary	to_binary
+6	"le_u32"	true	"le_u32::from_binary"	"le_u32::to_binary"
+# to_binary gives the little-endian binary form, not the stored bytes
+SELECT HEX(le_u32::to_binary(le_u32::from_string('1'))) AS bin;
+bin
+01000000
+# from_binary reads the same form
+SELECT le_u32::to_string(le_u32::from_binary(x'01000000')) AS str;
+str
+1
+UNINSTALL EXTENSION binary_primary;

@@ -1,0 +1,22 @@
+# A type with `binary_primary: true` registers at protocol 6 with the flag set.
+# The server does not act on the flag yet, so this tests only the registration
+# and the explicit conversions, not how a bare column is sent to a client.
+
+INSTALL EXTENSION binary_primary;
+
+--echo # The flag raises the extension to protocol 6 and reaches the server
+SELECT NEGOTIATED_PROTOCOL,
+       JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].name') AS type_name,
+       JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].binary_primary') AS binary_primary,
+       JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].from_binary_vdf') AS from_binary,
+       JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].to_binary_vdf') AS to_binary
+FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION
+WHERE EXTENSION_NAME = 'binary_primary';
+
+--echo # to_binary gives the little-endian binary form, not the stored bytes
+SELECT HEX(le_u32::to_binary(le_u32::from_string('1'))) AS bin;
+
+--echo # from_binary reads the same form
+SELECT le_u32::to_string(le_u32::from_binary(x'01000000')) AS str;
+
+UNINSTALL EXTENSION binary_primary;

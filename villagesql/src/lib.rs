@@ -91,8 +91,8 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{OnceLock, PoisonError, RwLock};
 use villagesql_sys::{
     vef_func_desc_t, vef_postrun_args_t, vef_prerun_args_t, vef_prerun_result_t, vef_protocol_t,
-    vef_protocol_t_VEF_PROTOCOL_3, vef_protocol_t_VEF_PROTOCOL_5, vef_registration_t,
-    vef_required_capability_t, vef_return_value_type_t_VEF_RESULT_ERROR,
+    vef_protocol_t_VEF_PROTOCOL_3, vef_protocol_t_VEF_PROTOCOL_5, vef_protocol_t_VEF_PROTOCOL_6,
+    vef_registration_t, vef_required_capability_t, vef_return_value_type_t_VEF_RESULT_ERROR,
     vef_return_value_type_t_VEF_RESULT_NULL, vef_return_value_type_t_VEF_RESULT_VALUE,
     vef_return_value_type_t_VEF_RESULT_WARNING, vef_signature_t, vef_type_desc_t,
     vef_type_id_VEF_TYPE_BINARY, vef_type_id_VEF_TYPE_CUSTOM, vef_type_id_VEF_TYPE_INT,
@@ -709,6 +709,9 @@ pub struct TypeDescriptor {
     /// Null-terminated name of the `TYPE::to_binary` VDF, or null.
     /// A type with one needs protocol 5.
     pub to_binary_vdf_name: *const c_char,
+    /// Whether the binary form is the type's primary form, instead of test.
+    /// Needs `from_binary` and `to_binary`, and protocol 6.
+    pub binary_primary: bool,
 }
 
 // SAFETY: as for `FuncDescriptor` — every pointer is a `'static` NUL-terminated
@@ -757,7 +760,9 @@ impl FuncDescriptor {
 impl TypeDescriptor {
     /// The lowest protocol the server must support to load this type.
     fn required_protocol(&self) -> vef_protocol_t {
-        if self.variable_length
+        if self.binary_primary {
+            vef_protocol_t_VEF_PROTOCOL_6
+        } else if self.variable_length
             || !self.from_binary_vdf_name.is_null()
             || !self.to_binary_vdf_name.is_null()
         {
@@ -1758,7 +1763,7 @@ unsafe fn build_registration(
             from_binary_vdf_name: t.descriptor.from_binary_vdf_name,
             to_binary_vdf_name: t.descriptor.to_binary_vdf_name,
             collect_aggregate_vdf_name: std::ptr::null(),
-            binary_primary: false,
+            binary_primary: t.descriptor.binary_primary,
         })));
     }
     let type_count = u32::try_from(type_ptrs.len()).expect("type count exceeds u32");
@@ -1802,12 +1807,13 @@ fn check_func_settings(funcs: &[FuncDescriptor]) -> Option<String> {
     })
 }
 
-/// The protocol to register at: `TARGET_PROTOCOL`, unless the server says it
-/// supports less, then the lowest the extension's features need.
+/// The protocol to register at: `TARGET_PROTOCOL`, or higher if the extension's
+/// features need it. If the server says it supports less than `TARGET_PROTOCOL`,
+/// the lowest those features need.
 fn choose_protocol(server: Option<vef_protocol_t>, required: vef_protocol_t) -> vef_protocol_t {
     match server {
         Some(p) if p < TARGET_PROTOCOL => required,
-        _ => TARGET_PROTOCOL,
+        _ => TARGET_PROTOCOL.max(required),
     }
 }
 
@@ -3395,6 +3401,26 @@ macro_rules! __vsql_type_vdfs_typed {
     }};
 }
 
+// Work out a type's `binary_primary`. The three groups hold its `from_binary:`,
+// `to_binary:` and `binary_primary:` values, each empty if the key was left out.
+// The `compile_error!` arm has no error code, so the fence carries none.
+/// ```compile_fail
+/// villagesql::__binary_primary!([from_bin] [] [true]);
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __binary_primary {
+    ([$($fb_fn:ident)?] [$($tb_fn:ident)?] []) => {
+        false
+    };
+    ([$fb_fn:ident] [$tb_fn:ident] [$bp:literal]) => {
+        $bp
+    };
+    ([$($fb_fn:ident)?] [$($tb_fn:ident)?] [$bp:literal]) => {
+        compile_error!("`binary_primary:` needs both `from_binary:` and `to_binary:`")
+    };
+}
+
 /// Define a custom SQL type of fixed size, and the SQL functions that operate on it.
 ///
 /// A custom type is a type the server does not know: your code decides how a value is
@@ -3476,12 +3502,20 @@ macro_rules! __vsql_type_vdfs_typed {
 /// `VillageSQL` 0.0.8 its result is limited to 1024 bytes, and a longer value
 /// fails the statement.
 ///
+/// With `binary_primary: true`, the binary form is the type's primary form, as for
+/// `MySQL`'s `VECTOR`. Clients will receive values in that form, so it must also fit
+/// in `max_decode_buffer_length`. A string in the binary charset will be read as the
+/// binary form, and text will go in only through `<type>::from_string`. This needs
+/// VEF protocol 6, which is still in development: the server accepts the key but
+/// does not act on it yet.
+///
 /// # Optional keys
 ///
 /// | Key | Meaning |
 /// |---|---|
 /// | `from_binary:` | `fn(&[u8]) -> Result<Vec<u8>, String>`, the encode from the type's binary form. `Err` rejects a bad value, as for `encode:`. Goes right after `compare:`. |
 /// | `to_binary:` | `fn(&[u8]) -> Result<Vec<u8>, String>`, the decode to the type's binary form, the inverse of `from_binary:`. `Err` fails the statement, as for `decode:`. Goes right after `from_binary:`. |
+/// | `binary_primary:` | `true` makes the binary form the type's primary form. Needs both `from_binary:` and `to_binary:`. Goes right after `to_binary:`. Needs VEF protocol 6. |
 /// | `hash:` | `fn(&[u8]) -> usize`. Without it the server hashes the raw bytes. |
 /// | `default:` | The type's default value, as a text literal |
 /// | `intrinsic_default_fn:` | `fn() -> Result<String, String>`, when the default must be computed |
@@ -3578,6 +3612,7 @@ macro_rules! custom_type {
         compare: $cmp_fn:ident
         $(, from_binary: $fb_fn:ident)?
         $(, to_binary: $tb_fn:ident)?
+        $(, binary_primary: $bp:literal)?
         $(, hash: $hash_fn:ident)?
         $(, default: $default_str:literal)?
         $(, intrinsic_default_fn: $default_fn:ident)?
@@ -3644,6 +3679,9 @@ macro_rules! custom_type {
                 variable_length: $variable,
                 from_binary_vdf_name: __from_binary_vdf_name,
                 to_binary_vdf_name: __to_binary_vdf_name,
+                binary_primary: $crate::__binary_primary!(
+                    [$($fb_fn)?] [$($tb_fn)?] [$($bp)?]
+                ),
             },
             embedded_funcs: __embedded,
         }
@@ -3702,6 +3740,7 @@ macro_rules! custom_type {
 /// |---|---|
 /// | `from_binary:` | `fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>`, the encode from the type's binary form, with the same contract as `encode:`. Goes right after `params_to_strings:`. Needs VEF protocol 5. |
 /// | `to_binary:` | `fn(&[u8], &P) -> Result<Vec<u8>, String>`, the decode to the type's binary form, with the same contract as `decode:`. Goes right after `from_binary:`. Needs VEF protocol 5. On `VillageSQL` 0.0.8 the result is limited to 1024 bytes. |
+/// | `binary_primary:` | `true` makes the binary form the primary form, as for [`custom_type!`]. Goes right after `to_binary:`. Needs VEF protocol 6. |
 /// | `hash:` | `fn(&[u8], &P) -> usize`. Required in practice for floating-point data — see [`custom_type!`]. |
 /// | `default:` | The type's default value, as a text literal |
 /// | `intrinsic_default_fn:` | `fn(&P) -> Result<String, String>`, computed per parameter set |
@@ -3799,6 +3838,7 @@ macro_rules! parameterized_type {
         params_to_strings: $to_strings_fn:ident
         $(, from_binary: $fb_fn:ident)?
         $(, to_binary: $tb_fn:ident)?
+        $(, binary_primary: $bp:literal)?
         $(, hash: $hash_fn:ident)?
         $(, default: $default_str:literal)?
         $(, intrinsic_default_fn: $default_fn:ident)?
@@ -3875,6 +3915,9 @@ macro_rules! parameterized_type {
                 variable_length: false,
                 from_binary_vdf_name: __from_binary_vdf_name,
                 to_binary_vdf_name: __to_binary_vdf_name,
+                binary_primary: $crate::__binary_primary!(
+                    [$($fb_fn)?] [$($tb_fn)?] [$($bp)?]
+                ),
             },
             embedded_funcs: __embedded,
         }
@@ -4139,6 +4182,10 @@ mod tests {
         );
         assert_eq!(choose_protocol(Some(TARGET_PROTOCOL - 1), req), req);
         assert_eq!(choose_protocol(None, req), TARGET_PROTOCOL);
+
+        // A feature newer than the target raises the registration to match.
+        let newer = TARGET_PROTOCOL + 1;
+        assert_eq!(choose_protocol(Some(newer), newer), newer);
     }
 
     #[test]
@@ -4283,6 +4330,39 @@ mod tests {
             .find(|f| unsafe { std::ffi::CStr::from_ptr(f.sql_name) } == c"tb::to_binary")
             .expect("tb::to_binary is registered");
         assert_eq!(f.returns, Type::Binary);
+    }
+
+    #[test]
+    #[allow(clippy::ptr_as_ptr)]
+    fn binary_primary_type_needs_protocol_6() {
+        let ty = crate::custom_type!(
+            type_name: "bp",
+            persisted_length: 4,
+            max_decode_buffer_length: 16,
+            encode: varlen_encode,
+            decode: varlen_decode,
+            compare: varlen_compare,
+            from_binary: fb_from_binary,
+            to_binary: fb_from_binary,
+            binary_primary: true,
+        );
+        let types = [ty];
+
+        let p5 = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
+        let p6 = register_arg(vef_protocol_t_VEF_PROTOCOL_6);
+        unsafe {
+            // Server offers 5: refused.
+            let reg = register(&raw const p5, &[], &types, &[], None);
+            assert!(!(*reg).error_msg.is_null());
+            free_registration(reg);
+
+            // Server offers 6: registered at 6, with the flag set.
+            let reg = register(&raw const p6, &[], &types, &[], None);
+            assert!((*reg).error_msg.is_null());
+            assert_eq!((*reg).protocol, vef_protocol_t_VEF_PROTOCOL_6);
+            assert!((&**(*reg).types).binary_primary);
+            free_registration(reg);
+        }
     }
 
     fn echo(_args: &[InValue]) -> VdfReturn {
