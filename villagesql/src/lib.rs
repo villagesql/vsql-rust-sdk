@@ -709,7 +709,7 @@ pub struct TypeDescriptor {
     /// Null-terminated name of the `TYPE::to_binary` VDF, or null.
     /// A type with one needs protocol 5.
     pub to_binary_vdf_name: *const c_char,
-    /// Whether the binary form is the type's primary form, instead of test.
+    /// Whether the binary form is the type's primary form, instead of text.
     /// Needs `from_binary` and `to_binary`, and protocol 6.
     pub binary_primary: bool,
 }
@@ -3407,16 +3407,24 @@ macro_rules! __vsql_type_vdfs_typed {
 /// ```compile_fail
 /// villagesql::__binary_primary!([from_bin] [] [true]);
 /// ```
+///
+/// `false` needs neither function:
+/// ```
+/// assert!(!villagesql::__binary_primary!([] [] [false]));
+/// ```
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __binary_primary {
     ([$($fb_fn:ident)?] [$($tb_fn:ident)?] []) => {
         false
     };
-    ([$fb_fn:ident] [$tb_fn:ident] [$bp:literal]) => {
-        $bp
+    ([$($fb_fn:ident)?] [$($tb_fn:ident)?] [false]) => {
+        false
     };
-    ([$($fb_fn:ident)?] [$($tb_fn:ident)?] [$bp:literal]) => {
+    ([$fb_fn:ident] [$tb_fn:ident] [true]) => {
+        true
+    };
+    ([$($fb_fn:ident)?] [$($tb_fn:ident)?] [true]) => {
         compile_error!("`binary_primary:` needs both `from_binary:` and `to_binary:`")
     };
 }
@@ -3498,16 +3506,20 @@ macro_rules! __binary_primary {
 /// See `examples/vsql_binary`.
 ///
 /// With a `to_binary:` key, `<type>::to_binary` gives a value back in its binary
-/// form. The server never calls it itself: only an explicit call uses it. On
-/// `VillageSQL` 0.0.8 its result is limited to 1024 bytes, and a longer value
-/// fails the statement.
+/// form. Unless `binary_primary: true` is set, the server never calls it itself:
+/// only an explicit call uses it. On `VillageSQL` 0.0.8 its result is limited to
+/// 1024 bytes, and a longer value fails the statement.
 ///
 /// With `binary_primary: true`, the binary form is the type's primary form, as for
-/// `MySQL`'s `VECTOR`. Clients will receive values in that form, so it must also fit
-/// in `max_decode_buffer_length`. A string in the binary charset will be read as the
-/// binary form, and text will go in only through `<type>::from_string`. This needs
-/// VEF protocol 6, which is still in development: the server accepts the key but
-/// does not act on it yet.
+/// `MySQL`'s `VECTOR`. Clients receive values in that form, labelled binary, so it
+/// must also fit in `max_decode_buffer_length`. A string in the binary charset, such
+/// as a `_binary` string or a VARBINARY column, is read as the binary form instead
+/// of as text. A string in any other charset is an error: text goes in only through
+/// `<type>::from_string`.
+///
+/// The choice is permanent: `ALTER EXTENSION` refuses a version that turns
+/// `binary_primary` on or off for a type it keeps. The key needs VEF protocol 6,
+/// which is still in development.
 ///
 /// # Optional keys
 ///
@@ -3612,7 +3624,7 @@ macro_rules! custom_type {
         compare: $cmp_fn:ident
         $(, from_binary: $fb_fn:ident)?
         $(, to_binary: $tb_fn:ident)?
-        $(, binary_primary: $bp:literal)?
+        $(, binary_primary: $bp:tt)?
         $(, hash: $hash_fn:ident)?
         $(, default: $default_str:literal)?
         $(, intrinsic_default_fn: $default_fn:ident)?
@@ -3838,7 +3850,7 @@ macro_rules! parameterized_type {
         params_to_strings: $to_strings_fn:ident
         $(, from_binary: $fb_fn:ident)?
         $(, to_binary: $tb_fn:ident)?
-        $(, binary_primary: $bp:literal)?
+        $(, binary_primary: $bp:tt)?
         $(, hash: $hash_fn:ident)?
         $(, default: $default_str:literal)?
         $(, intrinsic_default_fn: $default_fn:ident)?
