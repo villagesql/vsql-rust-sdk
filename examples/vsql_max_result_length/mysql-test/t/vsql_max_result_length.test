@@ -22,10 +22,19 @@ SELECT repeat10(s) AS v, COUNT(*) AS n
 FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
 GROUP BY v ORDER BY v;
 
---echo # Undeclared: the same GROUP BY truncates the result to the argument width
+--echo # Undeclared: the temp table column has the argument width, so in strict
+--echo # mode the same GROUP BY fails
+--error ER_DATA_TOO_LONG
 SELECT repeat10_undeclared(s) AS v, COUNT(*) AS n
 FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
 GROUP BY v ORDER BY v;
+
+--echo # Outside strict mode it truncates the result, with a warning
+SET sql_mode = '';
+SELECT repeat10_undeclared(s) AS v, COUNT(*) AS n
+FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
+GROUP BY v ORDER BY v;
+SET sql_mode = DEFAULT;
 
 --echo # Arguments over 100 characters return NULL with a warning
 SELECT repeat10(REPEAT('a', 101)) IS NULL AS is_null;

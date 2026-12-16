@@ -29,13 +29,24 @@ GROUP BY v ORDER BY v;
 v	n
 abababababababababab	2
 cdcdcdcdcdcdcdcdcdcd	1
-# Undeclared: the same GROUP BY truncates the result to the argument width
+# Undeclared: the temp table column has the argument width, so in strict
+# mode the same GROUP BY fails
+SELECT repeat10_undeclared(s) AS v, COUNT(*) AS n
+FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
+GROUP BY v ORDER BY v;
+ERROR 22001: Data too long for column 'v' at row 1
+# Outside strict mode it truncates the result, with a warning
+SET sql_mode = '';
 SELECT repeat10_undeclared(s) AS v, COUNT(*) AS n
 FROM (SELECT 'ab' AS s UNION ALL SELECT 'ab' UNION ALL SELECT 'cd') AS x
 GROUP BY v ORDER BY v;
 v	n
 abababab	2
 cdcdcdcd	1
+Warnings:
+Warning	1265	Data truncated for column 'v' at row 1
+Warning	1265	Data truncated for column 'v' at row 1
+SET sql_mode = DEFAULT;
 # Arguments over 100 characters return NULL with a warning
 SELECT repeat10(REPEAT('a', 101)) IS NULL AS is_null;
 is_null
