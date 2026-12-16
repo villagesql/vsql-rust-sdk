@@ -20,6 +20,11 @@ SELECT vsql_varargs.str_join(x, y) AS joined FROM t ORDER BY x;
 INSERT INTO t VALUES ('4a', NULL);
 SELECT vsql_varargs.str_join(x, y) AS joined FROM t ORDER BY x;
 
+--echo # A result longer than the buffer prerun requested is an error. Growing the
+--echo # buffer would call the row function again and count the row twice.
+--error ER_UDF_ERROR
+SELECT vsql_varargs.str_join(REPEAT('a', 2000));
+
 --echo # Zero arguments: prerun rejects.
 --error ER_CANT_INITIALIZE_UDF
 SELECT vsql_varargs.str_join();
