@@ -47,11 +47,11 @@ SELECT vsql_keyring.keyring_store('vsql_big_key', NULL, REPEAT('a', 5000));
 SELECT LENGTH(vsql_keyring.keyring_read('vsql_big_key', NULL));
 SELECT vsql_keyring.keyring_read('vsql_big_key', NULL) = REPEAT('a', 5000);
 
---echo # A 9000-byte secret reads fine but doesn't fit keyring_read's 8192-byte
---echo # result buffer, so it is a SQL error rather than a truncated value
+--echo # A 9000-byte secret doesn't fit keyring_read's 8192-byte result buffer:
+--echo # the server grows the buffer and calls keyring_read again
 SELECT vsql_keyring.keyring_store('vsql_huge_key', NULL, REPEAT('b', 9000));
---error ER_UDF_ERROR
-SELECT vsql_keyring.keyring_read('vsql_huge_key', NULL);
+SELECT LENGTH(vsql_keyring.keyring_read('vsql_huge_key', NULL));
+SELECT vsql_keyring.keyring_read('vsql_huge_key', NULL) = REPEAT('b', 9000);
 
 UNINSTALL EXTENSION vsql_keyring;
 

@@ -511,9 +511,15 @@ impl VdfReturn {
         Self::Null
     }
 
-    /// Return a string. It must fit the result buffer, whose size comes from the
-    /// `buffer_size:` key of [`func!`]; a longer value fails the statement rather
-    /// than being truncated.
+    /// Return a string. The server first offers a result buffer of `buffer_size:`
+    /// bytes from [`func!`]. A longer value isn't truncated: the server grows the
+    /// buffer and calls the function again for that row, so the function runs
+    /// twice. A value longer than `max_allowed_packet` gives a warning and NULL,
+    /// as with built-in string functions.
+    ///
+    /// A `state:` row function is the exception: a second call would update its
+    /// state twice, so a value longer than the buffer is an error. Size the
+    /// buffer in prerun with [`PrerunResult::request_buffer_size`].
     pub fn string(s: impl Into<std::string::String>) -> Self {
         Self::String(s.into())
     }
@@ -537,10 +543,12 @@ impl VdfReturn {
         Self::Custom(v)
     }
 
-    /// Return raw bytes as SQL BINARY. Like [`VdfReturn::string`], they must fit
-    /// the result buffer (`buffer_size:` in [`func!`]). A longer value fails the
-    /// statement rather than being truncated. Older code used this for custom
-    /// types. That still works, but prefer [`VdfReturn::custom`] there.
+    /// Return raw bytes as SQL BINARY. A value longer than the result buffer
+    /// (`buffer_size:` in [`func!`]) makes the server grow the buffer and call
+    /// the function again, as for [`VdfReturn::string`], except in a `state:`
+    /// row function, where it is an error. Older code used this
+    /// for custom types. That still works, but prefer [`VdfReturn::custom`]
+    /// there.
     #[must_use]
     pub fn binary(v: Vec<u8>) -> Self {
         Self::Binary(v)
@@ -1088,12 +1096,36 @@ pub unsafe fn dispatch_vdf(
     args: *mut vef_vdf_args_t,
     result: *mut vef_vdf_result_t,
 ) {
+    dispatch_vdf_as(f, Overflow::Grow, args, result);
+}
+
+/// [`dispatch_vdf`] for a type's `int_to_params` and `resolve_params`. The
+/// server reads their result into a fixed 1024-byte buffer and never grows it,
+/// so a longer result is an error.
+///
+/// # Safety
+/// `args` and `result` must be valid for the duration of the call.
+#[doc(hidden)]
+pub unsafe fn dispatch_params_vdf(
+    f: fn(&[InValue]) -> VdfReturn,
+    args: *mut vef_vdf_args_t,
+    result: *mut vef_vdf_result_t,
+) {
+    dispatch_vdf_as(f, Overflow::Error, args, result);
+}
+
+unsafe fn dispatch_vdf_as(
+    f: fn(&[InValue]) -> VdfReturn,
+    overflow: Overflow,
+    args: *mut vef_vdf_args_t,
+    result: *mut vef_vdf_result_t,
+) {
     let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let ret = match read_in_values(&*args) {
             Ok(in_values) => f(&in_values),
             Err(msg) => VdfReturn::Error(msg),
         };
-        write_result(ret, &mut *result);
+        write_result_as(ret, overflow, &mut *result);
     }));
     report_panic(&panic_result, "dispatch_vdf", &mut *result);
 }
@@ -1165,7 +1197,8 @@ pub unsafe fn dispatch_vdf_with_state<T>(
             Ok(in_values) => f(state, &in_values),
             Err(msg) => VdfReturn::Error(msg),
         };
-        write_result(ret, &mut *result);
+        // A retry would run `f` again on the same state, so don't grow.
+        write_result_as(ret, Overflow::ErrorInStatefulFn, &mut *result);
     }));
     report_panic(&panic_result, "dispatch_vdf_with_state", &mut *result);
 }
@@ -1508,7 +1541,7 @@ pub unsafe fn dispatch_intrinsic_default_typed<P>(
             Ok(s) => VdfReturn::String(s),
             Err(e) => VdfReturn::error(e),
         };
-        write_result(ret, result);
+        write_result_as(ret, Overflow::Error, result);
     }));
     report_panic(
         &panic_result,
@@ -1537,20 +1570,39 @@ pub unsafe fn dispatch_intrinsic_default(
             Err(e) => VdfReturn::error(e),
         };
 
-        write_result(ret, result);
+        write_result_as(ret, Overflow::Error, result);
     }));
     report_panic(&panic_result, "dispatch_intrinsic_default", &mut *result);
 }
 
-/// Copy `bytes` into the server's result buffer `buf` (capacity `max`) and mark
-/// the result a VALUE. If it doesn't fit, set an error rather than truncate.
+/// What to do when a STRING or BINARY result is longer than the server's buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Overflow {
+    /// Report the full length in `actual_len` and copy nothing. The server sees
+    /// `actual_len` above the buffer size, grows the buffer, and calls the
+    /// function again, as with the C++ SDK. An ordinary function call does this.
+    Grow,
+    /// Fail with an error. For callers that read the buffer without checking
+    /// `actual_len` against its size: a type's `intrinsic_default`,
+    /// `int_to_params`, and `resolve_params`, which the server reads into a fixed
+    /// 1024-byte buffer.
+    Error,
+    /// Fail with an error that points at [`PrerunResult::request_buffer_size`].
+    /// For a `state:` row function: a second call would run it again on the
+    /// same state, so a counter or accumulator would advance twice for one row.
+    ErrorInStatefulFn,
+}
+
+/// Write `bytes` into the server's result buffer `buf` (capacity `max`) and mark
+/// the result a VALUE. If it doesn't fit, follow `overflow`. It never truncates.
 ///
 /// # Safety
 /// `buf` must be writable for `max` bytes, and `result.error_msg` must be valid.
-unsafe fn write_bytes_or_error(
+unsafe fn write_bytes(
     bytes: &[u8],
     buf: *mut u8,
     max: usize,
+    overflow: Overflow,
     result: &mut vef_vdf_result_t,
 ) {
     if bytes.len() <= max {
@@ -1558,12 +1610,18 @@ unsafe fn write_bytes_or_error(
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len());
         result.actual_len = bytes.len();
         result.type_ = vef_return_value_type_t_VEF_RESULT_VALUE;
+    } else if overflow == Overflow::Grow {
+        // The server grows the buffer to actual_len and calls again.
+        result.actual_len = bytes.len();
+        result.type_ = vef_return_value_type_t_VEF_RESULT_VALUE;
     } else {
-        // Too large for the result buffer. Errors rather than truncates.
-        // The function should declare a larger buffer_size in func!.
+        let hint = if overflow == Overflow::ErrorInStatefulFn {
+            "; request a larger buffer in prerun with request_buffer_size"
+        } else {
+            ""
+        };
         let msg = format!(
-            "result of {} bytes exceeds the {max}-byte buffer. \
-            Declare a larger buffer_size in func!",
+            "result of {} bytes exceeds the {max}-byte buffer{hint}",
             bytes.len()
         );
         result.type_ = vef_return_value_type_t_VEF_RESULT_ERROR;
@@ -1587,7 +1645,17 @@ const _: () = {
     assert!(offset_of!(CustomSlot, alt_bin_buf) == offset_of!(BinarySlot, alt_binary_buf));
 };
 
+/// Write `ret` into `result`. A STRING or BINARY value longer than the buffer
+/// reports its length so the server grows the buffer and calls again.
 unsafe fn write_result(ret: VdfReturn, result: &mut vef_vdf_result_t) {
+    write_result_as(ret, Overflow::Grow, result);
+}
+
+/// Write `ret` into `result`, following `overflow` when a STRING or BINARY value
+/// doesn't fit. A custom-type value that doesn't fit is always an error: it is
+/// bounded by the type's stored size, so a larger buffer never helps, and the
+/// server's constant-inference path reads it without checking the length.
+unsafe fn write_result_as(ret: VdfReturn, overflow: Overflow, result: &mut vef_vdf_result_t) {
     match ret {
         VdfReturn::Null => {
             result.type_ = vef_return_value_type_t_VEF_RESULT_NULL;
@@ -1595,7 +1663,7 @@ unsafe fn write_result(ret: VdfReturn, result: &mut vef_vdf_result_t) {
         VdfReturn::String(s) => {
             let anon = &result.__bindgen_anon_1.__bindgen_anon_1;
             let (buf, max) = (anon.str_buf.cast::<u8>(), anon.max_str_len);
-            write_bytes_or_error(s.as_bytes(), buf, max, result);
+            write_bytes(s.as_bytes(), buf, max, overflow, result);
         }
         VdfReturn::Real(v) => {
             result.type_ = vef_return_value_type_t_VEF_RESULT_VALUE;
@@ -1608,12 +1676,12 @@ unsafe fn write_result(ret: VdfReturn, result: &mut vef_vdf_result_t) {
         VdfReturn::Binary(bytes) => {
             let anon = &result.__bindgen_anon_1.__bindgen_anon_3;
             let (buf, max) = (anon.binary_buf, anon.max_binary_len);
-            write_bytes_or_error(&bytes, buf, max, result);
+            write_bytes(&bytes, buf, max, overflow, result);
         }
         VdfReturn::Custom(bytes) => {
             let anon = &result.__bindgen_anon_1.__bindgen_anon_2;
             let (buf, max) = (anon.bin_buf, anon.max_bin_len);
-            write_bytes_or_error(&bytes, buf, max, result);
+            write_bytes(&bytes, buf, max, Overflow::Error, result);
         }
         VdfReturn::Warning(msg) => {
             result.type_ = vef_return_value_type_t_VEF_RESULT_WARNING;
@@ -2195,7 +2263,7 @@ macro_rules! __hooks {
 ///
 /// | Key | Meaning | Default |
 /// |---|---|---|
-/// | `buffer_size:` | Bytes the server reserves for the result. `0` asks for the server default. | `0` |
+/// | `buffer_size:` | Bytes the server first reserves for the result. `0` asks for the server default. A longer result makes the server grow the buffer and call the function again, or is an error for a `state:` function. | `0` |
 /// | `deterministic:` | Whether the same arguments always give the same answer. | `false` |
 /// | `max_result_length:` | Longest STRING result in characters, or BINARY result in bytes, so a stored result isn't truncated. Only for a STRING or BINARY return; needs VEF protocol 5. | `0` |
 ///
@@ -2216,6 +2284,9 @@ macro_rules! __hooks {
 /// decides where the function may be used.
 ///
 /// Prefer computing `buffer_size` from the data rather than writing a round number.
+/// Too small a buffer still works, but a row whose result doesn't fit runs the
+/// function twice. A `state:` function can't run twice, so its result must fit:
+/// size its buffer in prerun with [`PrerunResult::request_buffer_size`].
 ///
 /// # Carrying state across a statement
 ///
@@ -3217,7 +3288,7 @@ macro_rules! __vsql_type_vdfs_typed {
                 args: *mut $crate::sys::vef_vdf_args_t,
                 result: *mut $crate::sys::vef_vdf_result_t,
             ) {
-                $crate::dispatch_vdf([< __vsql_int_to_params_vdf_ $i2p_fn >], args, result);
+                $crate::dispatch_params_vdf([< __vsql_int_to_params_vdf_ $i2p_fn >], args, result);
             }
             static [< __VSQL_INT_TO_PARAMS_PARAMS_ $i2p_fn:upper >]: &[$crate::Type] =
                 &[$crate::Type::Int];
@@ -3244,7 +3315,7 @@ macro_rules! __vsql_type_vdfs_typed {
                 args: *mut $crate::sys::vef_vdf_args_t,
                 result: *mut $crate::sys::vef_vdf_result_t,
             ) {
-                $crate::dispatch_vdf([< __vsql_resolve_params_vdf_ $rp_fn >], args, result);
+                $crate::dispatch_params_vdf([< __vsql_resolve_params_vdf_ $rp_fn >], args, result);
             }
             static [< __VSQL_RESOLVE_PARAMS_PARAMS_ $rp_fn:upper >]: &[$crate::Type] =
                 &[$crate::Type::String];
@@ -3507,8 +3578,7 @@ macro_rules! __binary_primary {
 ///
 /// With a `to_binary:` key, `<type>::to_binary` gives a value back in its binary
 /// form. Unless `binary_primary: true` is set, the server never calls it itself:
-/// only an explicit call uses it. On `VillageSQL` 0.0.8 its result is limited to
-/// 1024 bytes, and a longer value fails the statement.
+/// only an explicit call uses it.
 ///
 /// With `binary_primary: true`, the binary form is the type's primary form, as for
 /// `MySQL`'s `VECTOR`. Clients receive values in that form, labelled binary, so it
@@ -3751,7 +3821,7 @@ macro_rules! custom_type {
 /// | Key | Meaning |
 /// |---|---|
 /// | `from_binary:` | `fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>`, the encode from the type's binary form, with the same contract as `encode:`. Goes right after `params_to_strings:`. Needs VEF protocol 5. |
-/// | `to_binary:` | `fn(&[u8], &P) -> Result<Vec<u8>, String>`, the decode to the type's binary form, with the same contract as `decode:`. Goes right after `from_binary:`. Needs VEF protocol 5. On `VillageSQL` 0.0.8 the result is limited to 1024 bytes. |
+/// | `to_binary:` | `fn(&[u8], &P) -> Result<Vec<u8>, String>`, the decode to the type's binary form, with the same contract as `decode:`. Goes right after `from_binary:`. Needs VEF protocol 5. |
 /// | `binary_primary:` | `true` makes the binary form the primary form, as for [`custom_type!`]. Goes right after `to_binary:`. Needs VEF protocol 6. |
 /// | `hash:` | `fn(&[u8], &P) -> usize`. Required in practice for floating-point data — see [`custom_type!`]. |
 /// | `default:` | The type's default value, as a text literal |
@@ -4548,5 +4618,80 @@ mod tests {
         assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_VALUE);
         assert_eq!(result.actual_len, 3);
         assert_eq!(buf[..3], [1, 2, 3]);
+    }
+
+    /// A zeroed result whose STRING, CUSTOM, and BINARY slots all point at `buf`.
+    fn result_over(buf: &mut [u8], err: &mut [std::ffi::c_char]) -> vef_vdf_result_t {
+        let mut result: vef_vdf_result_t = unsafe { std::mem::zeroed() };
+        result.error_msg = err.as_mut_ptr();
+        result.__bindgen_anon_1.__bindgen_anon_1.str_buf = buf.as_mut_ptr().cast();
+        result.__bindgen_anon_1.__bindgen_anon_1.max_str_len = buf.len();
+        result
+    }
+
+    // A STRING or BINARY result too long for the buffer reports its length so
+    // the server grows the buffer and calls again. It writes nothing.
+    #[test]
+    fn long_string_and_binary_results_report_their_length() {
+        for ret in [
+            VdfReturn::string("abcdefghij"),
+            VdfReturn::binary(b"abcdefghij".to_vec()),
+        ] {
+            let mut buf = [0u8; 4];
+            let mut err = [0 as std::ffi::c_char; VEF_MAX_ERROR_LEN as usize];
+            let mut result = result_over(&mut buf, &mut err);
+            unsafe { write_result(ret, &mut result) };
+            assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_VALUE);
+            assert_eq!(result.actual_len, 10);
+            assert_eq!(buf, [0; 4]);
+        }
+    }
+
+    // Callers that don't grow the buffer get an error instead.
+    #[test]
+    fn long_results_fail_where_the_buffer_cannot_grow() {
+        for (ret, overflow) in [
+            (VdfReturn::string("abcdefghij"), Overflow::Error),
+            (VdfReturn::binary(b"abcdefghij".to_vec()), Overflow::Error),
+            (VdfReturn::custom(b"abcdefghij".to_vec()), Overflow::Grow),
+        ] {
+            let mut buf = [0u8; 4];
+            let mut err = [0 as std::ffi::c_char; VEF_MAX_ERROR_LEN as usize];
+            let mut result = result_over(&mut buf, &mut err);
+            unsafe { write_result_as(ret, overflow, &mut result) };
+            assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
+            let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) };
+            assert_eq!(
+                msg.to_str().unwrap(),
+                "result of 10 bytes exceeds the 4-byte buffer"
+            );
+        }
+    }
+
+    // A `state:` row function's long result is an error, with a hint, so the
+    // server never calls it twice on the same state.
+    #[test]
+    fn long_stateful_result_is_an_error_with_a_hint() {
+        fn row(calls: &mut i64, _: &[InValue]) -> VdfReturn {
+            *calls += 1;
+            VdfReturn::string("abcdefghij")
+        }
+        let mut calls = 0i64;
+        let mut buf = [0u8; 4];
+        let mut err = [0 as std::ffi::c_char; VEF_MAX_ERROR_LEN as usize];
+        let mut result = result_over(&mut buf, &mut err);
+        let mut args: vef_vdf_args_t = unsafe { std::mem::zeroed() };
+        let mut no_values: [*mut villagesql_sys::vef_invalue_t; 0] = [];
+        args.__bindgen_anon_1.values = no_values.as_mut_ptr();
+        args.user_data = std::ptr::from_mut(&mut calls).cast();
+        unsafe { dispatch_vdf_with_state::<i64>(row, &raw mut args, &raw mut result) };
+        assert_eq!(calls, 1);
+        assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
+        let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) };
+        assert_eq!(
+            msg.to_str().unwrap(),
+            "result of 10 bytes exceeds the 4-byte buffer; \
+             request a larger buffer in prerun with request_buffer_size"
+        );
     }
 }

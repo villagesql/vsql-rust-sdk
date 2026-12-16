@@ -23,6 +23,10 @@ joined
 #2: 2a, 2b
 #3: 3a, 3b
 NULL
+# A result longer than the buffer prerun requested is an error. Growing the
+# buffer would call the row function again and count the row twice.
+SELECT vsql_varargs.str_join(REPEAT('a', 2000));
+ERROR HY000: VDF error in function 'str_join': result of 2004 bytes exceeds the 1024-byte buffer; request a larger buffer in prerun with request_buffer_size
 # Zero arguments: prerun rejects.
 SELECT vsql_varargs.str_join();
 ERROR HY000: Can't initialize function 'str_join'; str_join requires at least one argument
