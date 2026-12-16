@@ -1,0 +1,43 @@
+# A type with `binary_primary: true` registers at protocol 6 with the flag set.
+# Clients receive its values in the binary form, a string in the binary charset
+# is read as that form, and text goes in only through from_string.
+
+INSTALL EXTENSION binary_primary;
+
+--echo # The flag raises the extension to protocol 6 and reaches the server
+SELECT NEGOTIATED_PROTOCOL,
+       JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].name') AS type_name,
+       JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].binary_primary') AS binary_primary,
+       JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].from_binary_vdf') AS from_binary,
+       JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].to_binary_vdf') AS to_binary
+FROM INFORMATION_SCHEMA.EXTENSION_REGISTRATION
+WHERE EXTENSION_NAME = 'binary_primary';
+
+--echo # to_binary gives the little-endian binary form, not the stored bytes
+SELECT HEX(le_u32::to_binary(le_u32::from_string('1'))) AS bin;
+
+--echo # from_binary reads the same form
+SELECT le_u32::to_string(le_u32::from_binary(x'01000000')) AS str;
+
+CREATE TABLE t (id INT PRIMARY KEY, v le_u32);
+
+--echo # A hex literal and a _binary string are read as the binary form
+INSERT INTO t VALUES (1, x'41424344');
+INSERT INTO t VALUES (2, _binary 'ABCD');
+
+--echo # Text goes in only through from_string
+--error ER_VILLAGESQL_GENERIC_ERROR
+INSERT INTO t VALUES (3, '2');
+INSERT INTO t VALUES (3, le_u32::from_string('1145258561'));
+
+--echo # A bare column is sent in the binary form, labelled binary (charset 63)
+--enable_metadata
+SELECT id, v FROM t ORDER BY id;
+--disable_metadata
+
+--echo # to_string still gives the text form
+SELECT id, le_u32::to_string(v) AS str FROM t ORDER BY id;
+
+DROP TABLE t;
+
+UNINSTALL EXTENSION binary_primary;

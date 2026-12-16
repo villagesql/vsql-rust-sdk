@@ -139,6 +139,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: binary_primary
+            dir: tests/binary_primary
           - name: sdk_coverage
             dir: tests/sdk_coverage
           - name: vsql_agg_sum
