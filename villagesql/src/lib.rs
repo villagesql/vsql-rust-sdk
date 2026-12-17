@@ -681,6 +681,10 @@ pub struct FuncSettings {
     /// long result isn't truncated. `0` leaves it undeclared. Setting it needs VEF
     /// protocol 5.
     pub max_result_length: usize,
+    /// Generated `extern "C"` shim for the author's type hook, which works out
+    /// type parameters the server can't. `None` leaves them to the server.
+    /// Setting it needs VEF protocol 5.
+    pub bind_and_check_types: villagesql_sys::vef_bind_types_func_t,
 }
 
 impl FuncSettings {
@@ -689,6 +693,7 @@ impl FuncSettings {
         buffer_size: 0,
         deterministic: false,
         max_result_length: 0,
+        bind_and_check_types: None,
     };
 }
 
@@ -765,7 +770,10 @@ const TARGET_PROTOCOL: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_5;
 impl FuncDescriptor {
     /// The lowest protocol the server must support to run this function.
     fn required_protocol(&self) -> vef_protocol_t {
-        if self.settings.max_result_length > 0 || self.uses_binary() {
+        if self.settings.max_result_length > 0
+            || self.settings.bind_and_check_types.is_some()
+            || self.uses_binary()
+        {
             vef_protocol_t_VEF_PROTOCOL_5
         } else {
             MIN_PROTOCOL
@@ -1067,6 +1075,114 @@ impl<'a> BindArg<'a> {
     }
 }
 
+/// Where a `bind_and_check_types:` hook writes its answer.
+///
+/// Anything the hook doesn't set is left to the server, except the return
+/// type's parameters: with a hook in place the server doesn't work those out, so
+/// a function that returns a parameterized type must call
+/// [`set_return`](Self::set_return).
+pub struct BindResult<'a> {
+    inner: &'a mut villagesql_sys::vef_bind_types_result_t,
+    arg_count: usize,
+}
+
+impl BindResult<'_> {
+    pub(crate) unsafe fn from_raw(
+        raw: *mut villagesql_sys::vef_bind_types_result_t,
+        arg_count: usize,
+    ) -> Self {
+        Self {
+            inner: &mut *raw,
+            arg_count,
+        }
+    }
+
+    /// Set the parameters of the function's return type.
+    pub fn set_return<P: TypeParameters>(&mut self, params: &P) {
+        // SAFETY: the server always supplies this slot.
+        unsafe { write_slot(self.inner.out_return_params, &params_string(params)) };
+    }
+
+    /// Set the parameters of argument `i`, for an argument the server couldn't
+    /// work out, such as a string literal passed as a parameterized type.
+    ///
+    /// An `i` that is out of range fails the statement.
+    pub fn set_arg<P: TypeParameters>(&mut self, i: usize, params: &P) {
+        self.write_arg(self.inner.out_arg_params, i, &params_string(params));
+    }
+
+    /// Varargs only: read argument `i`, a string constant, as the custom type
+    /// `type_name`, which must be one of the extension's types. If the argument
+    /// already has a type, the server checks it against `type_name` instead, and
+    /// fails the statement if they differ.
+    ///
+    /// For a parameterized type, use [`set_arg_with_type`](Self::set_arg_with_type).
+    /// In a function with a fixed signature this does nothing: the signature
+    /// already gives each argument's type. An `i` that is out of range fails the
+    /// statement.
+    pub fn set_arg_type(&mut self, i: usize, type_name: &str) {
+        self.write_arg(self.inner.out_arg_types, i, type_name);
+    }
+
+    /// Varargs only: [`set_arg_type`](Self::set_arg_type) and
+    /// [`set_arg`](Self::set_arg) in one call.
+    pub fn set_arg_with_type<P: TypeParameters>(&mut self, i: usize, type_name: &str, params: &P) {
+        self.set_arg_type(i, type_name);
+        self.set_arg(i, params);
+    }
+
+    /// Fail the whole statement with a message.
+    pub fn error(mut self, msg: &str) {
+        self.fail(msg);
+    }
+
+    fn fail(&mut self, msg: &str) {
+        self.inner.type_ = vef_return_value_type_t_VEF_RESULT_ERROR;
+        // SAFETY: the server supplies a buffer of VEF_MAX_ERROR_LEN bytes.
+        unsafe { write_error_msg(msg.as_bytes(), self.inner.error_msg) };
+    }
+
+    /// Write `text` to entry `i` of one of the per-argument output arrays. The
+    /// array is null when the server has no use for it.
+    fn write_arg(
+        &mut self,
+        slots: *mut *mut villagesql_sys::vef_inferred_type_params_t,
+        i: usize,
+        text: &str,
+    ) {
+        if i >= self.arg_count {
+            self.fail(&format!(
+                "type hook set argument index {i}, but the call has {} argument(s)",
+                self.arg_count
+            ));
+        } else if !slots.is_null() {
+            // SAFETY: `i` is in range, and a non-null array holds `arg_count`
+            // valid slots.
+            unsafe { write_slot(*slots.add(i), text) };
+        }
+    }
+}
+
+/// `params` as the canonical `key=value,...` string the server expects.
+fn params_string<P: TypeParameters>(params: &P) -> String {
+    let pairs = params.to_strings();
+    canonical_params_string(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+}
+
+/// Write `text` to a slot the server supplied. If it doesn't fit, nothing is
+/// written and `overflow` is set, which makes the server fail the statement.
+///
+/// # Safety
+/// `slot` must be valid, and its `buf` must hold `max_buf_len` bytes.
+unsafe fn write_slot(slot: *mut villagesql_sys::vef_inferred_type_params_t, text: &str) {
+    let slot = &mut *slot;
+    slot.actual_len = text.len();
+    slot.overflow = text.len() > slot.max_buf_len;
+    if !slot.overflow {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), slot.buf.cast::<u8>(), text.len());
+    }
+}
+
 // ── Internal runtime helpers ──────────────────────────────────────────────────
 
 /// Aggregate state as stored in `user_data`: the author's accumulator plus a
@@ -1278,6 +1394,25 @@ pub unsafe fn dispatch_prerun<T>(
     if panic_result.is_err() {
         let presult = PrerunResult::<T>::from_raw(result);
         presult.error("panic!() in dispatch_prerun");
+    }
+}
+
+/// Type hook runner: wrap the raw slots and call the author's hook
+///
+/// # Safety
+/// `args` and `result` must be valid for the duration of the call.
+#[doc(hidden)]
+pub unsafe fn dispatch_bind_types(
+    f: fn(BindArgs, BindResult),
+    args: *mut villagesql_sys::vef_bind_types_args_t,
+    result: *mut villagesql_sys::vef_bind_types_result_t,
+) {
+    let args = BindArgs::from_raw(args);
+    let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        f(args, BindResult::from_raw(result, args.len()));
+    }));
+    if panic_result.is_err() {
+        BindResult::from_raw(result, args.len()).error("panic!() in dispatch_bind_types");
     }
 }
 
@@ -1855,7 +1990,7 @@ unsafe fn build_func_ptr(d: &FuncDescriptor, protocol: vef_protocol_t) -> *mut v
         clear: d.clear,
         accumulate: d.accumulate,
         max_result_length: d.settings.max_result_length,
-        bind_and_check_types: None,
+        bind_and_check_types: d.settings.bind_and_check_types,
     }))
 }
 
@@ -2272,11 +2407,31 @@ macro_rules! __func_settings {
         // nothing, and clippy would warn in the author's crate.
         #[allow(clippy::needless_update)]
         let settings = $crate::FuncSettings {
-            $($key: $val,)*
+            $($key: $crate::__func_setting!($key, $val),)*
             ..$crate::FuncSettings::DEFAULT
         };
         settings
     }};
+}
+/// The value of one [`FuncSettings`] field. A hook is a Rust function, so it gets
+/// the `extern "C"` trampoline the server calls. Any other value is used as is.
+/// Internal to [`__func_settings!`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __func_setting {
+    (bind_and_check_types, $hook:expr) => {{
+        unsafe extern "C" fn __vsql_bind_types(
+            _ctx: *mut $crate::sys::vef_context_t,
+            args: *mut $crate::sys::vef_bind_types_args_t,
+            result: *mut $crate::sys::vef_bind_types_result_t,
+        ) {
+            $crate::dispatch_bind_types($hook, args, result);
+        }
+        ::core::option::Option::Some(__vsql_bind_types)
+    }};
+    ($key:ident, $val:expr) => {
+        $val
+    };
 }
 
 /// Builds the `Option<LifecycleHooks>` for [`extension!`] from its `on_init:`
