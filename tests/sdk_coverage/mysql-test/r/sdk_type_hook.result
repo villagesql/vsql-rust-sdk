@@ -1,0 +1,86 @@
+INSTALL EXTENSION sdk_coverage;
+CREATE TABLE v2 (v sdk_coverage.tvector(2));
+CREATE TABLE v3 (v sdk_coverage.tvector(3));
+INSERT INTO v2 VALUES ('[1,2]');
+INSERT INTO v3 VALUES ('[3,4,5]');
+# Two columns: tvector(2) and tvector(3) give a tvector(5)
+SELECT tvector_concat(v2.v, v3.v) AS c FROM v2, v3;
+c
+[1,2,3,4,5]
+CREATE TABLE v5 AS SELECT tvector_concat(v2.v, v3.v) AS c FROM v2, v3;
+SHOW CREATE TABLE v5;
+Table	Create Table
+v5	CREATE TABLE `v5` (
+  `c` sdk_coverage.tvector(5) DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+SELECT c FROM v5;
+c
+[1,2,3,4,5]
+# Literals: the hook supplies the argument's params, on either side
+SELECT tvector_concat(v, '[9]') AS c FROM v3;
+c
+[3,4,5,9]
+SELECT tvector_concat('[9]', v) AS c FROM v3;
+c
+[9,3,4,5]
+SELECT tvector_concat('[1,2]', '[3]') AS c;
+c
+[1,2,3]
+# A literal takes its element size from the column
+CREATE TABLE d1 (v sdk_coverage.tvector('dimension=1,type=double'));
+INSERT INTO d1 VALUES ('[1.5]');
+SELECT tvector_concat(v, '[2.5]') AS c FROM d1;
+c
+[1.5,2.5]
+# NULL reaches the row function
+INSERT INTO v3 VALUES (NULL);
+SELECT tvector_concat(v, '[9]') AS c FROM v3;
+c
+NULL
+[3,4,5,9]
+# Error: the hook rejects the call
+SELECT tvector_concat(d1.v, v2.v) AS c FROM d1, v2;
+ERROR HY000: Cannot initialize function 'tvector_concat': cannot mix float and double vectors
+SELECT tvector_concat('not a vector', '[1]') AS c;
+ERROR HY000: Cannot initialize function 'tvector_concat': tvector: expected '[...]'
+# Varargs: the hook also names each literal's type
+SELECT tvector_concat_all('[1]', '[2,3]', '[4,5,6]') AS c;
+c
+[1,2,3,4,5,6]
+SELECT tvector_concat_all(v, '[9]', v) AS c FROM v2;
+c
+[1,2,9,1,2]
+# Error: an INT is not a vector
+SELECT tvector_concat_all('[1]', 5) AS c;
+ERROR HY000: Cannot initialize function 'tvector_concat_all': argument 2 is not a vector
+# The return type's params come from a constant string
+SELECT padint_with_width('5', 42) AS p;
+p
+00042
+SELECT padint_with_width('8', 42) AS p;
+p
+00000042
+# Error: the width isn't a constant
+CREATE TABLE widths (w VARCHAR(4));
+INSERT INTO widths VALUES ('5');
+SELECT padint_with_width(w, 42) AS p FROM widths;
+ERROR HY000: Cannot initialize function 'padint_with_width': width must be a constant number in quotes
+# Prepared statement: the hook waits for the value, and runs at each EXECUTE
+PREPARE s FROM 'SELECT padint_with_width(?, 42) AS p';
+SET @w = '5';
+EXECUTE s USING @w;
+p
+00042
+SET @w = '8';
+EXECUTE s USING @w;
+p
+00000042
+SET @w = 'wide';
+EXECUTE s USING @w;
+ERROR HY000: Cannot initialize function 'padint_with_width': width must be a constant number in quotes
+DEALLOCATE PREPARE s;
+# A panic in the hook fails the statement
+SELECT sdk_type_hook_panic(1);
+ERROR HY000: Cannot initialize function 'sdk_type_hook_panic': panic!() in dispatch_bind_types
+DROP TABLE v2, v3, v5, d1, widths;
+UNINSTALL EXTENSION sdk_coverage;

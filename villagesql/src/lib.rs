@@ -1397,7 +1397,7 @@ pub unsafe fn dispatch_prerun<T>(
     }
 }
 
-/// Type hook runner: wrap the raw slots and call the author's hook
+/// Type hook runner: wrap the raw slots and call the author's hook.
 ///
 /// # Safety
 /// `args` and `result` must be valid for the duration of the call.
