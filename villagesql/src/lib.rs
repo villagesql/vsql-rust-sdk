@@ -59,6 +59,7 @@
 //! | A function taking any number of arguments | [`varargs_func!`] | `vsql_varargs` |
 //! | A custom SQL type, fixed size | [`custom_type!`] | `vsql_rational` |
 //! | A custom SQL type sized by its parameters | [`parameterized_type!`] | see `tests/sdk_coverage` |
+//! | A result type worked out from the arguments | [`func!`] with `bind_and_check_types:` | see `tests/sdk_coverage` |
 //!
 //! # Preview capabilities
 //!
@@ -2526,6 +2527,7 @@ macro_rules! __hooks {
 /// | `buffer_size:` | Bytes the server first reserves for the result. `0` asks for the server default. A longer result makes the server grow the buffer and call the function again, or is an error for a `state:` function. | `0` |
 /// | `deterministic:` | Whether the same arguments always give the same answer. | `false` |
 /// | `max_result_length:` | Longest STRING result in characters, or BINARY result in bytes, so a stored result isn't truncated. Only for a STRING or BINARY return; needs VEF protocol 5. | `0` |
+/// | `bind_and_check_types:` | Function that works out type parameters the server can't. See [below](#working-out-type-parameters). Needs VEF protocol 5. | none |
 ///
 /// # State keys
 ///
@@ -2581,6 +2583,50 @@ macro_rules! __hooks {
 ///     state: i64, prerun: setup);
 /// # let _ = d;
 /// ```
+///
+/// # Working out type parameters
+///
+/// When a function returns a [`parameterized_type!`], the server copies the
+/// parameters from an argument of the same type, and rejects arguments whose
+/// parameters differ. If that isn't right for your function, name a
+/// `fn(BindArgs, BindResult)` with `bind_and_check_types:`. It replaces those
+/// rules: it reads the arguments from [`BindArgs`] and writes the answer to
+/// [`BindResult`].
+///
+/// ```no_run
+/// # use villagesql::{BindArgs, BindResult, InValue, Params, TypeParameters, VdfReturn};
+/// # struct VecParams { dimension: usize }
+/// # impl TypeParameters for VecParams {
+/// #     fn parse(p: Params<'_>) -> Self {
+/// #         Self { dimension: p.get("dimension").and_then(|d| d.parse().ok()).unwrap_or(0) }
+/// #     }
+/// #     fn to_strings(&self) -> Vec<(String, String)> {
+/// #         vec![("dimension".to_string(), self.dimension.to_string())]
+/// #     }
+/// # }
+/// # fn concat(_args: &[InValue]) -> VdfReturn { VdfReturn::null() }
+/// // vec(M) joined to vec(N) is a vec(M+N).
+/// fn concat_types(args: BindArgs, mut out: BindResult) {
+///     let params = |i| args.at(i)?.params::<VecParams>();
+///     match (params(0), params(1)) {
+///         (Some(a), Some(b)) => out.set_return(&VecParams { dimension: a.dimension + b.dimension }),
+///         _ => out.error("vec_concat needs two vectors"),
+///     }
+/// }
+///
+/// let d = villagesql::func!(concat, "vec_concat",
+///     [villagesql::custom!("vec"), villagesql::custom!("vec")] -> villagesql::custom!("vec"),
+///     deterministic: true, bind_and_check_types: concat_types);
+/// # let _ = d;
+/// ```
+///
+/// The hook runs while the server resolves the statement, before prerun and
+/// before any row. It sees types and constant strings, never row values. In a
+/// prepared statement it runs at every `EXECUTE`, once each `?` has a value.
+///
+/// A string literal such as `'[1,2]'` has no parameters yet. To accept one, read
+/// it with [`BindArg::const_str`] and report its parameters with
+/// [`BindResult::set_arg`]. See `tests/sdk_coverage` for a hook that does.
 ///
 /// See `examples/vsql_call_index` for the complete crate.
 #[macro_export]
@@ -2750,8 +2796,8 @@ macro_rules! func {
 /// # let _ = d;
 /// ```
 ///
-/// Any combination of `buffer_size:`, `deterministic:`, and `max_result_length:`
-/// may follow, meaning the same as in [`func!`]:
+/// Any combination of `buffer_size:`, `deterministic:`, `max_result_length:`, and
+/// `bind_and_check_types:` may follow, meaning the same as in [`func!`]:
 ///
 /// ```no_run
 /// # use villagesql::{InValue, VdfReturn};
@@ -2843,8 +2889,12 @@ macro_rules! agg_func {
 /// **The server checks nothing about the arguments.** It does not check how many
 /// there are and it does not check their types, because a varargs function declares
 /// no signature to check against. Whatever SQL passes arrives in the slice. If the
-/// function needs a minimum count, or strings rather than integers, `prerun:` is the
-/// only place that can say so.
+/// function needs a minimum count, or strings rather than integers, check it in
+/// `prerun:` or in a `bind_and_check_types:` hook.
+///
+/// With no signature, a string literal meant as a custom type stays a string. A
+/// `bind_and_check_types:` hook can name its type with
+/// [`BindResult::set_arg_with_type`].
 ///
 /// # Forms
 ///
@@ -2854,8 +2904,9 @@ macro_rules! agg_func {
 /// | `prerun:` alone | The function validates its arguments but keeps nothing between rows |
 /// | Neither | The function accepts whatever it is given |
 ///
-/// Any form may end with any combination of `buffer_size:`, `deterministic:`, and
-/// `max_result_length:`, meaning the same as in [`func!`].
+/// Any form may end with any combination of `buffer_size:`, `deterministic:`,
+/// `max_result_length:`, and `bind_and_check_types:`, meaning the same as in
+/// [`func!`].
 ///
 /// With `state:`, the row function takes `fn(&mut T, &[InValue]) -> VdfReturn`.
 /// Without it, `fn(&[InValue]) -> VdfReturn`. A `state:` form may also name
