@@ -407,6 +407,19 @@ impl Resolved {
     }
 }
 
+/// A parameterized type's params struct: how to build it from the type's
+/// parameters, and how to write it back.
+///
+/// Implement this on the struct you name as `params_type:` in
+/// [`parameterized_type!`]. The conversions belong to the struct, so every type
+/// that uses it converts the same way.
+pub trait TypeParameters: Sized {
+    /// Build the struct from parsed params.
+    fn parse(params: Params<'_>) -> Self;
+    /// Write the struct back as `(key, value)` pairs, the inverse of `parse`.
+    fn to_strings(&self) -> Vec<(String, String)>;
+}
+
 /// A thread-safe, parse-once cache mapping a canonical params string to its
 /// typed form `P`. One concrete cache exists per parameterized type. The
 /// `parameterized_type!` macro creates a `static` holding it.
@@ -3110,9 +3123,7 @@ macro_rules! __vsql_type_vdfs_typed {
         int_to_params: $i2p_fn:ident,
         resolve_params: $rp_fn:ident,
         max_decode_buffer_length: $max_dec:expr,
-        params_type: $p_ty:ty,
-        params_parse: $parse_fn:ident,
-        params_to_strings: $to_strings_fn:ident
+        params_type: $p_ty:ty
         $(, from_binary: $fb_fn:ident)?
         $(, to_binary: $tb_fn:ident)?
         $(, hash: $hash_fn:ident)?
@@ -3131,7 +3142,7 @@ macro_rules! __vsql_type_vdfs_typed {
                 result: *mut $crate::sys::vef_vdf_result_t,
             ) {
                 $crate::dispatch_from_string_typed(
-                    $enc_fn, $parse_fn, $to_strings_fn, args, result
+                    $enc_fn, <$p_ty as $crate::TypeParameters>::parse, <$p_ty as $crate::TypeParameters>::to_strings, args, result
                 );
             }
             static [< __VSQL_FROM_STRING_PARAMS_ $enc_fn:upper >]: &[$crate::Type] =
@@ -3145,7 +3156,7 @@ macro_rules! __vsql_type_vdfs_typed {
                     result: *mut $crate::sys::vef_vdf_result_t,
                 ) {
                     $crate::dispatch_from_binary_typed(
-                        $fb_fn, $parse_fn, $to_strings_fn, args, result
+                        $fb_fn, <$p_ty as $crate::TypeParameters>::parse, <$p_ty as $crate::TypeParameters>::to_strings, args, result
                     );
                 }
                 static [< __VSQL_FROM_BINARY_PARAMS_ $fb_fn:upper >]: &[$crate::Type] =
@@ -3158,7 +3169,7 @@ macro_rules! __vsql_type_vdfs_typed {
             ) -> $crate::VdfReturn {
                 match args.get(0) {
                     Some($crate::InValue::CustomWithParams{ bytes: b, params: tp }) => {
-                        let p = [< __VSQL_PARAMS_CACHE_ $dec_fn:upper >].get(*tp, $parse_fn);
+                        let p = [< __VSQL_PARAMS_CACHE_ $dec_fn:upper >].get(*tp, <$p_ty as $crate::TypeParameters>::parse);
                         match $dec_fn(b, p) {
                             Ok(s) => $crate::VdfReturn::String(s),
                             Err(e) => $crate::VdfReturn::error(e),
@@ -3187,7 +3198,7 @@ macro_rules! __vsql_type_vdfs_typed {
                 ) -> $crate::VdfReturn {
                     match args.get(0) {
                         Some($crate::InValue::CustomWithParams{ bytes: b, params: tp }) => {
-                            let p = [< __VSQL_PARAMS_CACHE_ $dec_fn:upper >].get(*tp, $parse_fn);
+                            let p = [< __VSQL_PARAMS_CACHE_ $dec_fn:upper >].get(*tp, <$p_ty as $crate::TypeParameters>::parse);
                             match $tb_fn(b, p) {
                                 Ok(bytes) => $crate::VdfReturn::Binary(bytes),
                                 Err(e) => $crate::VdfReturn::error(e),
@@ -3219,7 +3230,7 @@ macro_rules! __vsql_type_vdfs_typed {
                         Some($crate::InValue::CustomWithParams{ bytes: a, params: tp }),
                         Some($crate::InValue::CustomWithParams{ bytes: b, .. }),
                     ) => {
-                        let p = [< __VSQL_PARAMS_CACHE_ $dec_fn:upper >].get(*tp, $parse_fn);
+                        let p = [< __VSQL_PARAMS_CACHE_ $dec_fn:upper >].get(*tp, <$p_ty as $crate::TypeParameters>::parse);
                         $crate::VdfReturn::Int(match $cmp_fn(a, b, p) {
                             ::std::cmp::Ordering::Less => -1,
                             ::std::cmp::Ordering::Equal => 0,
@@ -3248,7 +3259,7 @@ macro_rules! __vsql_type_vdfs_typed {
                 ) -> $crate::VdfReturn {
                     match args.get(0) {
                         Some($crate::InValue::CustomWithParams{ bytes: b, params: tp }) => {
-                            let p = [< __VSQL_PARAMS_CACHE_ $dec_fn:upper >].get(*tp, $parse_fn);
+                            let p = [< __VSQL_PARAMS_CACHE_ $dec_fn:upper >].get(*tp, <$p_ty as $crate::TypeParameters>::parse);
                             $crate::VdfReturn::Int($hash_fn(b, p) as i64)
                         }
                         Some($crate::InValue::Null) | None => $crate::VdfReturn::null(),
@@ -3327,7 +3338,7 @@ macro_rules! __vsql_type_vdfs_typed {
                     args: *mut $crate::sys::vef_vdf_args_t,
                     result: *mut $crate::sys::vef_vdf_result_t,
                 ) {
-                    $crate::dispatch_intrinsic_default_typed($default_fn, $parse_fn, args, result);
+                    $crate::dispatch_intrinsic_default_typed($default_fn, <$p_ty as $crate::TypeParameters>::parse, args, result);
                 }
                 static [< __VSQL_INTRINSIC_DEFAULT_PARAMS_ $default_fn:upper >]: &[$crate::Type] = &[];
             )?
@@ -3788,7 +3799,7 @@ macro_rules! custom_type {
 ///    validates them; returning `Err` rejects the DDL with your message. It must
 ///    depend only on its input: `ALTER EXTENSION` calls it before the new version
 ///    loads, so `on_init:` hasn't run and no capability is available.
-/// 3. `params_parse:` turns the parameter string into your own typed struct, once,
+/// 3. [`TypeParameters::parse`] turns the parameters into your own typed struct, once,
 ///    cached thereafter. Every later call gets that struct rather than re-parsing.
 ///
 /// [`Resolved::rewrite`] is the form to return when resolution fills in a default.
@@ -3808,9 +3819,7 @@ macro_rules! custom_type {
 /// | `compare:` | `fn(&[u8], &[u8], &P) -> std::cmp::Ordering` |
 /// | `int_to_params:` | `fn(i64) -> Result<String, String>` — the `TVECTOR(768)` shorthand |
 /// | `resolve_params:` | `fn(Params) -> Result<Resolved, String>` — validate and size |
-/// | `params_type:` | Your parsed parameter struct, `P` |
-/// | `params_parse:` | `fn(Params) -> P` |
-/// | `params_to_strings:` | `fn(&P) -> Vec<(String, String)>` — `P` back to pairs |
+/// | `params_type:` | Your parsed parameter struct, `P`. It must implement [`TypeParameters`]. |
 ///
 /// Note the two differences from [`custom_type!`] that are easy to miss: the size key
 /// is `max_persisted_length`, not `persisted_length`, and `decode`, `compare`, and
@@ -3820,7 +3829,7 @@ macro_rules! custom_type {
 ///
 /// | Key | Meaning |
 /// |---|---|
-/// | `from_binary:` | `fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>`, the encode from the type's binary form, with the same contract as `encode:`. Goes right after `params_to_strings:`. Needs VEF protocol 5. |
+/// | `from_binary:` | `fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>`, the encode from the type's binary form, with the same contract as `encode:`. Goes right after `params_type:`. Needs VEF protocol 5. |
 /// | `to_binary:` | `fn(&[u8], &P) -> Result<Vec<u8>, String>`, the decode to the type's binary form, with the same contract as `decode:`. Goes right after `from_binary:`. Needs VEF protocol 5. |
 /// | `binary_primary:` | `true` makes the binary form the primary form, as for [`custom_type!`]. Goes right after `to_binary:`. Needs VEF protocol 6. |
 /// | `hash:` | `fn(&[u8], &P) -> usize`. Required in practice for floating-point data — see [`custom_type!`]. |
@@ -3846,16 +3855,18 @@ macro_rules! custom_type {
 ///
 /// ```no_run
 /// # use std::cmp::Ordering;
-/// # use villagesql::{MaybeParams, Params, Resolved};
+/// # use villagesql::{MaybeParams, Params, Resolved, TypeParameters};
 /// // A vector of `dimension` little-endian f32 values.
 /// struct TvectorParams { dimension: usize }
 ///
-/// fn tvector_parse(params: Params) -> TvectorParams {
-///     TvectorParams { dimension: params.get("dimension").and_then(|d| d.parse().ok()).unwrap_or(0) }
-/// }
+/// impl TypeParameters for TvectorParams {
+///     fn parse(params: Params<'_>) -> Self {
+///         Self { dimension: params.get("dimension").and_then(|d| d.parse().ok()).unwrap_or(0) }
+///     }
 ///
-/// fn tvector_to_strings(p: &TvectorParams) -> Vec<(String, String)> {
-///     vec![("dimension".to_string(), p.dimension.to_string())]
+///     fn to_strings(&self) -> Vec<(String, String)> {
+///         vec![("dimension".to_string(), self.dimension.to_string())]
+///     }
 /// }
 ///
 /// // `TVECTOR(768)` reaches this as the bare integer.
@@ -3896,8 +3907,6 @@ macro_rules! custom_type {
 ///     int_to_params: tvector_int_to_params,
 ///     resolve_params: tvector_resolve_params,
 ///     params_type: TvectorParams,
-///     params_parse: tvector_parse,
-///     params_to_strings: tvector_to_strings,
 ///     intrinsic_default_fn: tvector_default,
 /// );
 /// # let _ = t;
@@ -3915,9 +3924,7 @@ macro_rules! parameterized_type {
         compare: $cmp_fn:ident,
         int_to_params: $i2p_fn:ident,
         resolve_params: $rp_fn:ident,
-        params_type: $p_ty:ty,
-        params_parse: $parse_fn:ident,
-        params_to_strings: $to_strings_fn:ident
+        params_type: $p_ty:ty
         $(, from_binary: $fb_fn:ident)?
         $(, to_binary: $tb_fn:ident)?
         $(, binary_primary: $bp:tt)?
@@ -3936,9 +3943,7 @@ macro_rules! parameterized_type {
             int_to_params: $i2p_fn,
             resolve_params: $rp_fn,
             max_decode_buffer_length: $max_dec,
-            params_type: $p_ty,
-            params_parse: $parse_fn,
-            params_to_strings: $to_strings_fn
+            params_type: $p_ty
             $(, from_binary: $fb_fn)?
             $(, to_binary: $tb_fn)?
             $(, hash: $hash_fn)?

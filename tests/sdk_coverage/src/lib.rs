@@ -8,7 +8,9 @@
     clippy::must_use_candidate
 )]
 
-use villagesql::{InValue, MaybeParams, Params, PrerunArgs, PrerunResult, Resolved, VdfReturn};
+use villagesql::{
+    InValue, MaybeParams, Params, PrerunArgs, PrerunResult, Resolved, TypeParameters, VdfReturn,
+};
 
 // ── Identity functions ────────────────────────────────────────────────────────
 
@@ -264,17 +266,19 @@ pub struct PadintParams {
     pub width: u32,
 }
 
-pub fn padint_parse(params: Params) -> PadintParams {
-    let width = params
-        .get("width")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
-    assert!(width != 71, "padint_parse panic");
-    PadintParams { width }
-}
+impl TypeParameters for PadintParams {
+    fn parse(params: Params<'_>) -> Self {
+        let width = params
+            .get("width")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+        assert!(width != 71, "PadintParams::parse panic");
+        Self { width }
+    }
 
-pub fn padint_to_strings(p: &PadintParams) -> Vec<(String, String)> {
-    vec![("width".to_string(), p.width.to_string())]
+    fn to_strings(&self) -> Vec<(String, String)> {
+        vec![("width".to_string(), self.width.to_string())]
+    }
 }
 
 pub struct TvectorParams {
@@ -282,33 +286,35 @@ pub struct TvectorParams {
     pub bytes_per_elem: usize,
 }
 
-pub fn tvector_parse(params: Params) -> TvectorParams {
-    let dimension = params
-        .get("dimension")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let bytes_per_elem = if params.get("type") == Some("double") {
-        8
-    } else {
-        4
-    };
-    TvectorParams {
-        dimension,
-        bytes_per_elem,
+impl TypeParameters for TvectorParams {
+    fn parse(params: Params<'_>) -> Self {
+        let dimension = params
+            .get("dimension")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let bytes_per_elem = if params.get("type") == Some("double") {
+            8
+        } else {
+            4
+        };
+        Self {
+            dimension,
+            bytes_per_elem,
+        }
     }
-}
 
-pub fn tvector_to_strings(p: &TvectorParams) -> Vec<(String, String)> {
-    let ty = if p.bytes_per_elem == 8 {
-        "double"
-    } else {
-        "float"
-    };
-    assert!(p.dimension != 11, "tvector_to_strings");
-    vec![
-        ("dimension".to_string(), p.dimension.to_string()),
-        ("type".to_string(), ty.to_string()),
-    ]
+    fn to_strings(&self) -> Vec<(String, String)> {
+        let ty = if self.bytes_per_elem == 8 {
+            "double"
+        } else {
+            "float"
+        };
+        assert!(self.dimension != 11, "TvectorParams::to_strings panic");
+        vec![
+            ("dimension".to_string(), self.dimension.to_string()),
+            ("type".to_string(), ty.to_string()),
+        ]
+    }
 }
 
 pub fn tvector_int_to_params(n: i64) -> Result<String, String> {
@@ -584,8 +590,6 @@ villagesql::extension! {
             int_to_params: padint_int_to_params,
             resolve_params: padint_resolve_params,
             params_type: PadintParams,
-            params_parse: padint_parse,
-            params_to_strings: padint_to_strings,
             hash: padint_hash,
             default: "0",
         ),
@@ -599,8 +603,6 @@ villagesql::extension! {
             int_to_params: tvector_int_to_params,
             resolve_params: tvector_resolve_params,
             params_type: TvectorParams,
-            params_parse: tvector_parse,
-            params_to_strings: tvector_to_strings,
             from_binary: tvector_from_binary,
             to_binary: tvector_to_binary,
             intrinsic_default_fn: tvector_default,

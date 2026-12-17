@@ -50,10 +50,10 @@ ERROR HY000: VDF error in function 'padint::int_to_params': panic!() in dispatch
 # 5. Panic: within padint_resolve_params
 SELECT padint::resolve_params('width=29');
 ERROR HY000: VDF error in function 'padint::resolve_params': panic!() in dispatch_vdf
-# 6. Panic: during padint_parse
+# 6. Panic: during PadintParams::parse
 CREATE TABLE t_panic (id INT, pp sdk_coverage.padint('width=71'));
 ERROR HY000: Type 'sdk_coverage.padint(71)' failed to initialize: from_string VDF failed to encode intrinsic default input '0' (expected persisted_length=8)
-# 7. Panic: within tvector_to_strings
+# 7. Panic: within TvectorParams::to_strings
 SELECT tvector::from_string('[0,1,2,3,4,5,6,7,8,9,10]');
 ERROR HY000: error encountered during tvector::from_string inference: panic!() in dispatch_from_string_typed_3
 # 8. Panic: during padint_hash
