@@ -4009,6 +4009,25 @@ macro_rules! parameterized_type {
             embedded_funcs: __embedded,
         }
     }};
+
+    // The keys that `TypeParameters` replaced. Matched only to say what to do.
+    (
+        type_name: $type_name:literal,
+        max_persisted_length: $max_plen:expr,
+        max_decode_buffer_length: $max_dec:expr,
+        encode: $enc_fn:ident,
+        decode: $dec_fn:ident,
+        compare: $cmp_fn:ident,
+        int_to_params: $i2p_fn:ident,
+        resolve_params: $rp_fn:ident,
+        params_type: $p_ty:ty,
+        params_parse: $($rest:tt)*
+    ) => {
+        compile_error!(
+            "`params_parse:` and `params_to_strings:` were removed: implement \
+             `villagesql::TypeParameters` for the `params_type:` struct instead"
+        )
+    };
 }
 
 /// Rust unit testing:
