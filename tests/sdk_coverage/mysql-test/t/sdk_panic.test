@@ -53,8 +53,8 @@ CREATE TABLE t_panic (id INT, c counter_panic_default NOT NULL, f flag);
 #  3. compare
 #  4. int_to_params
 #  5. resolve_params
-#  6. params_parse
-#  7. params_to_strings
+#  6. TypeParameters::parse
+#  7. TypeParameters::to_strings
 #  8. hash
 #  9. default
 
@@ -92,11 +92,11 @@ SELECT padint::int_to_params(17);
 --error ER_UDF_ERROR
 SELECT padint::resolve_params('width=29');
 
---echo # 6. Panic: during padint_parse
+--echo # 6. Panic: during PadintParams::parse
 --error ER_VILLAGESQL_GENERIC_ERROR
 CREATE TABLE t_panic (id INT, pp sdk_coverage.padint('width=71'));
 
---echo # 7. Panic: within tvector_to_strings
+--echo # 7. Panic: within TvectorParams::to_strings
 --error ER_VILLAGESQL_GENERIC_ERROR
 SELECT tvector::from_string('[0,1,2,3,4,5,6,7,8,9,10]');
 
