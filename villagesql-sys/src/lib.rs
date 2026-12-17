@@ -29,3 +29,37 @@ pub const SDK_VERSION: vef_version_t = vef_version_t {
     patch: 8,
     extra: core::ptr::null(),
 };
+
+/// The protocol these bindings were generated from: `VEF_PROTOCOL_CURRENT` in
+/// `include/villagesql/abi/types.h`. It is the server's dev protocol. bindgen drops that
+/// `#define` because it expands to an enumerator, so it is restated here, and a test
+/// checks it against the header. Update it whenever you re-vendor the headers.
+pub const VEF_PROTOCOL_CURRENT: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_6;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `VEF_PROTOCOL_CURRENT` restates the header's `#define`; keep them equal. The header
+    /// is only present in a source checkout, not in a published crate.
+    #[test]
+    fn current_protocol_matches_header() {
+        let header = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../include/villagesql/abi/types.h");
+        let Ok(text) = std::fs::read_to_string(&header) else {
+            return;
+        };
+        let define = text
+            .lines()
+            .find(|line| line.starts_with("#define VEF_PROTOCOL_CURRENT"))
+            .expect("types.h defines VEF_PROTOCOL_CURRENT");
+        let value: u32 = define
+            .rsplit('_')
+            .next()
+            .expect("enumerator name ends in a number")
+            .trim()
+            .parse()
+            .expect("enumerator suffix is a number");
+        assert_eq!(value, VEF_PROTOCOL_CURRENT);
+    }
+}

@@ -18,11 +18,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use anyhow::{bail, Context, Result};
 use villagesql_sys as sys;
 
-/// The protocol these bindings were generated from: `VEF_PROTOCOL_CURRENT` in
-/// `include/villagesql/abi/types.h`. bindgen drops that `#define` because it expands to
-/// an enumerator, so it is restated here; a test checks it against the header.
-const CURRENT_PROTOCOL: sys::vef_protocol_t = sys::vef_protocol_t_VEF_PROTOCOL_6;
-
 /// What the tool tells the extension about the server it stands in for. The VEF version is
 /// the server release the vendored headers came from; the `MySQL` version is the server line
 /// that release is built on.
@@ -722,7 +717,7 @@ fn collect_archives(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 
 /// Run `cargo vsql inspect`. Every archive is attempted; the error names how many failed.
 pub fn run(opts: &Opts) -> Result<()> {
-    let offered = opts.protocol.unwrap_or(CURRENT_PROTOCOL);
+    let offered = opts.protocol.unwrap_or(sys::VEF_PROTOCOL_CURRENT);
     let archives = collect_archives(&opts.paths)?;
 
     // SAFETY: SDK_VERSION.extra is null.
@@ -761,29 +756,6 @@ pub fn run(opts: &Opts) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `CURRENT_PROTOCOL` restates `VEF_PROTOCOL_CURRENT`, which bindgen drops; keep them
-    /// equal. The header is only present in a source checkout, not in a published crate.
-    #[test]
-    fn current_protocol_matches_header() {
-        let header =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../include/villagesql/abi/types.h");
-        let Ok(text) = std::fs::read_to_string(&header) else {
-            return;
-        };
-        let define = text
-            .lines()
-            .find(|line| line.starts_with("#define VEF_PROTOCOL_CURRENT"))
-            .expect("types.h defines VEF_PROTOCOL_CURRENT");
-        let value: u32 = define
-            .rsplit('_')
-            .next()
-            .expect("enumerator name ends in a number")
-            .trim()
-            .parse()
-            .expect("enumerator suffix is a number");
-        assert_eq!(value, CURRENT_PROTOCOL);
-    }
 
     fn archive(members: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());

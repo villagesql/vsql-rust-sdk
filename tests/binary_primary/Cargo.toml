@@ -9,4 +9,4 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-villagesql = { path = "../../villagesql" }
+villagesql = { path = "../../villagesql", features = ["dev-abi"] }
