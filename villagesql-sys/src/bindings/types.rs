@@ -157,6 +157,7 @@ const _: () = {
 #[derive(Debug, Copy, Clone)]
 pub struct vef_type_params_t {
     pub count: ::std::os::raw::c_uint,
+    pub token: ::std::os::raw::c_uint,
     pub keys: *const *const ::std::os::raw::c_char,
     pub values: *const *const ::std::os::raw::c_char,
 }
@@ -166,6 +167,8 @@ const _: () = {
     ["Alignment of vef_type_params_t"][::std::mem::align_of::<vef_type_params_t>() - 8usize];
     ["Offset of field: vef_type_params_t::count"]
         [::std::mem::offset_of!(vef_type_params_t, count) - 0usize];
+    ["Offset of field: vef_type_params_t::token"]
+        [::std::mem::offset_of!(vef_type_params_t, token) - 4usize];
     ["Offset of field: vef_type_params_t::keys"]
         [::std::mem::offset_of!(vef_type_params_t, keys) - 8usize];
     ["Offset of field: vef_type_params_t::values"]
