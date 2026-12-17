@@ -4965,4 +4965,97 @@ mod tests {
              request a larger buffer in prerun with request_buffer_size"
         );
     }
+
+    /// A type with one parameter, `n`, for testing type hooks.
+    struct OneParam(i64);
+
+    impl TypeParameters for OneParam {
+        fn parse(params: Params<'_>) -> Self {
+            Self(params.get("n").and_then(|n| n.parse().ok()).unwrap_or(0))
+        }
+        fn to_strings(&self) -> Vec<(String, String)> {
+            vec![("n".to_string(), self.0.to_string())]
+        }
+    }
+
+    #[test]
+    #[allow(clippy::ptr_as_ptr)]
+    fn type_hook_needs_protocol_5() {
+        fn hook(_: BindArgs, _: BindResult) {}
+        fn clear(_: &mut String) {}
+        fn accumulate(_: &mut String, _: &[InValue]) {}
+        fn total(_: &String) -> VdfReturn {
+            VdfReturn::null()
+        }
+        let varargs =
+            crate::varargs_func!(echo, "v", [..] -> Type::Int, bind_and_check_types: hook);
+        assert!(varargs.settings.bind_and_check_types.is_some());
+        assert_eq!(varargs.required_protocol(), vef_protocol_t_VEF_PROTOCOL_5);
+
+        let funcs = [
+            crate::func!(echo, "f", [] -> Type::Int, bind_and_check_types: hook),
+            crate::agg_func!(total, "a", [Type::Int] -> Type::Int,
+                state: String, clear: clear, accumulate: accumulate,
+                bind_and_check_types: hook),
+        ];
+        for func in &funcs {
+            assert_eq!(func.required_protocol(), vef_protocol_t_VEF_PROTOCOL_5);
+        }
+
+        unsafe {
+            let old = register_arg(vef_protocol_t_VEF_PROTOCOL_5 - 1);
+            let reg = register(&raw const old, &funcs, &[], &[], None);
+            assert!(!(*reg).error_msg.is_null());
+            free_registration(reg);
+
+            // At protocol 5 the server gets every hook.
+            let new = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
+            let reg = register(&raw const new, &funcs, &[], &[], None);
+            assert!((*reg).error_msg.is_null());
+            for i in 0..funcs.len() {
+                assert!((**(*reg).funcs.add(i)).bind_and_check_types.is_some());
+            }
+            free_registration(reg);
+        }
+    }
+
+    // What a type hook can get wrong: an index past the last argument, and
+    // params too long for the server's buffer.
+    #[test]
+    fn bind_result_reports_bad_index_and_overflow() {
+        let mut buf = [0u8; 4];
+        let mut slot = villagesql_sys::vef_inferred_type_params_t {
+            buf: buf.as_mut_ptr().cast(),
+            max_buf_len: buf.len(),
+            actual_len: 0,
+            overflow: false,
+        };
+        let mut slots = [&raw mut slot];
+        let mut err = [0 as c_char; VEF_MAX_ERROR_LEN as usize];
+        // SAFETY: an all-zero vef_bind_types_result_t is valid. Its
+        // `out_arg_types` stays null, as for a function with a fixed signature.
+        let mut raw: villagesql_sys::vef_bind_types_result_t = unsafe { std::mem::zeroed() };
+        raw.type_ = vef_return_value_type_t_VEF_RESULT_VALUE;
+        raw.error_msg = err.as_mut_ptr();
+        raw.out_arg_params = slots.as_mut_ptr();
+
+        // "n=5" fits, and the type name is skipped.
+        unsafe { BindResult::from_raw(&raw mut raw, 1) }.set_arg_with_type(0, "t", &OneParam(5));
+        assert_eq!((slot.actual_len, slot.overflow), (3, false));
+        assert_eq!(&buf, b"n=5\0");
+
+        // "n=12345" doesn't fit: its length is reported and nothing is written.
+        unsafe { BindResult::from_raw(&raw mut raw, 1) }.set_arg(0, &OneParam(12345));
+        assert_eq!((slot.actual_len, slot.overflow), (7, true));
+        assert_eq!(&buf, b"n=5\0");
+        assert_eq!(raw.type_, vef_return_value_type_t_VEF_RESULT_VALUE);
+
+        unsafe { BindResult::from_raw(&raw mut raw, 1) }.set_arg(1, &OneParam(5));
+        assert_eq!(raw.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
+        let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) };
+        assert_eq!(
+            msg.to_str().unwrap(),
+            "type hook set argument index 1, but the call has 1 argument(s)"
+        );
+    }
 }
