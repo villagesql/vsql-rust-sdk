@@ -975,6 +975,98 @@ impl<T> PrerunResult<'_, T> {
     }
 }
 
+// Bind and check types
+
+/// The arguments of a call, as seen by a `bind_and_check_types:` hook.
+///
+/// The hook runs while the server resolves the statement, before prerun and
+/// before any row is read. For each argument it sees the type, the type
+/// parameters if they are known, and the text of a constant string.
+#[derive(Clone, Copy)]
+pub struct BindArgs<'a> {
+    inner: &'a villagesql_sys::vef_bind_types_args_t,
+}
+
+impl<'a> BindArgs<'a> {
+    pub(crate) unsafe fn from_raw(raw: *const villagesql_sys::vef_bind_types_args_t) -> Self {
+        Self { inner: &*raw }
+    }
+
+    /// Number of arguments in the call.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.inner.arg_count as usize
+    }
+
+    /// True if the function was called with no arguments.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Argument `i`, or `None` if `i` is out of range.
+    #[must_use]
+    pub fn at(&self, i: usize) -> Option<BindArg<'a>> {
+        if i >= self.len() {
+            return None;
+        }
+        // SAFETY: `i` is in range, and the server fills each array with
+        // `arg_count` entries that stay valid for the call. Only a
+        // `const_values` entry may be null: that argument is not a constant
+        // string.
+        unsafe {
+            let params = TypeParams {
+                raw: &**self.inner.arg_params.add(i),
+            };
+            let text = *self.inner.const_values.add(i);
+            Some(BindArg {
+                ty: ArgType {
+                    inner: &**self.inner.arg_types.add(i),
+                },
+                params: (!params.is_empty()).then_some(params),
+                constant: (!text.is_null()).then(|| {
+                    let len = *self.inner.const_lengths.add(i);
+                    std::slice::from_raw_parts(text.cast::<u8>(), len)
+                }),
+            })
+        }
+    }
+}
+
+/// One argument as seen by a `bind_and_check_types:` hook.
+pub struct BindArg<'a> {
+    ty: ArgType<'a>,
+    params: Option<TypeParams<'a>>,
+    constant: Option<&'a [u8]>,
+}
+
+impl<'a> BindArg<'a> {
+    /// The argument's type.
+    #[must_use]
+    pub fn ty(&self) -> &ArgType<'a> {
+        &self.ty
+    }
+
+    /// The argument's type parameters as your params struct, or `None` if they
+    /// aren't known: the argument isn't a parameterized type, or is a constant
+    /// string whose parameters the hook has to work out.
+    ///
+    /// `P` must be the `params_type:` of the argument's own type. Check
+    /// [`ArgType::custom_name`] first if the argument could be another type.
+    #[must_use]
+    pub fn params<P: TypeParameters>(&self) -> Option<P> {
+        let key = canonical_key(self.params?);
+        Some(P::parse(Params::parse(&key)))
+    }
+
+    /// The text of a constant string argument, or `None` if it isn't one or
+    /// isn't valid UTF-8.
+    #[must_use]
+    pub fn const_str(&self) -> Option<&'a str> {
+        std::str::from_utf8(self.constant?).ok()
+    }
+}
+
 // ── Internal runtime helpers ──────────────────────────────────────────────────
 
 /// Aggregate state as stored in `user_data`: the author's accumulator plus a
