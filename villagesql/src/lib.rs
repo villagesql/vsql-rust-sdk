@@ -4620,6 +4620,7 @@ mod tests {
             free_registration(reg);
         }
     }
+
     // A varargs function has no parameter list, so there is none to free.
     #[test]
     #[allow(clippy::ptr_as_ptr)]
@@ -4632,6 +4633,7 @@ mod tests {
             free_registration(reg);
         }
     }
+
     #[test]
     fn register_with_null_arg_skips_gate() {
         unsafe {
