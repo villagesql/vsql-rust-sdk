@@ -79,8 +79,27 @@ SET @w = 'wide';
 EXECUTE s USING @w;
 ERROR HY000: Cannot initialize function 'padint_with_width': width must be a constant number in quotes
 DEALLOCATE PREPARE s;
+# Aggregate: the hook sets the return type of an agg_func!
+CREATE TABLE nums (g INT, n INT);
+INSERT INTO nums VALUES (1, 1), (1, 2), (2, 40), (2, NULL), (3, NULL);
+SELECT padint_sum_with_width('5', n) AS s FROM nums;
+s
+00043
+SELECT g, padint_sum_with_width('5', n) AS s FROM nums GROUP BY g ORDER BY g;
+g	s
+1	00003
+2	00040
+3	NULL
+CREATE TABLE sums AS SELECT padint_sum_with_width('5', n) AS s FROM nums;
+SHOW CREATE TABLE sums;
+Table	Create Table
+sums	CREATE TABLE `sums` (
+  `s` sdk_coverage.padint(5) DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+SELECT padint_sum_with_width(g, n) AS s FROM nums;
+ERROR HY000: Cannot initialize function 'padint_sum_with_width': width must be a constant number in quotes
 # A panic in the hook fails the statement
 SELECT sdk_type_hook_panic(1);
 ERROR HY000: Cannot initialize function 'sdk_type_hook_panic': panic!() in dispatch_bind_types
-DROP TABLE v2, v3, v5, d1, widths;
+DROP TABLE v2, v3, v5, d1, widths, nums, sums;
 UNINSTALL EXTENSION sdk_coverage;

@@ -1069,10 +1069,21 @@ impl<'a> BindArg<'a> {
     }
 
     /// The text of a constant string argument, or `None` if it isn't one or
-    /// isn't valid UTF-8.
+    /// isn't valid UTF-8. Use [`const_bytes`](Self::const_bytes) to tell the two
+    /// apart.
     #[must_use]
     pub fn const_str(&self) -> Option<&'a str> {
         std::str::from_utf8(self.constant?).ok()
+    }
+
+    /// The bytes of a constant string argument, or `None` if it isn't one.
+    ///
+    /// The server converts them to UTF-8 only for a parameter declared as
+    /// STRING. For any other parameter, such as a custom type, they arrive as
+    /// written.
+    #[must_use]
+    pub fn const_bytes(&self) -> Option<&'a [u8]> {
+        self.constant
     }
 }
 
@@ -1107,7 +1118,9 @@ impl BindResult<'_> {
     /// Set the parameters of argument `i`, for an argument the server couldn't
     /// work out, such as a string literal passed as a parameterized type.
     ///
-    /// An `i` that is out of range fails the statement.
+    /// In a varargs call, use [`set_arg_with_type`](Self::set_arg_with_type).
+    /// Parameters alone fail the statement. An `i` that is out of range fails it
+    /// too.
     pub fn set_arg<P: TypeParameters>(&mut self, i: usize, params: &P) {
         self.write_arg(self.inner.out_arg_params, i, &params_string(params));
     }
@@ -5070,6 +5083,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn const_bytes_returns_a_constant_that_is_not_utf8() {
+        let raw: vef_type_t = unsafe { std::mem::zeroed() };
+        let arg = |constant| BindArg {
+            ty: ArgType { inner: &raw },
+            params: None,
+            constant,
+        };
+
+        let text = arg(Some(b"abc"));
+        assert_eq!(text.const_str(), Some("abc"));
+        assert_eq!(text.const_bytes(), Some(&b"abc"[..]));
+
+        let not_utf8 = arg(Some(b"\xff"));
+        assert_eq!(not_utf8.const_str(), None);
+        assert_eq!(not_utf8.const_bytes(), Some(&b"\xff"[..]));
+
+        let not_constant = arg(None);
+        assert_eq!(not_constant.const_str(), None);
+        assert_eq!(not_constant.const_bytes(), None);
+    }
     // What a type hook can get wrong: an index past the last argument, and
     // params too long for the server's buffer.
     #[test]

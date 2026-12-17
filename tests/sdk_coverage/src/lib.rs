@@ -603,6 +603,32 @@ fn padint_with_width_impl(args: &[InValue]) -> VdfReturn {
         _ => VdfReturn::error("padint_with_width: expected INT"),
     }
 }
+/// `padint_sum_with_width('5', n)` sums `n` over a group and returns a
+/// `padint(5)`. It uses the same hook as `padint_with_width`.
+#[derive(Default)]
+pub struct PadintSum {
+    total: i64,
+    seen: bool,
+}
+
+fn padint_sum_clear(state: &mut PadintSum) {
+    *state = PadintSum::default();
+}
+
+fn padint_sum_acc(state: &mut PadintSum, args: &[InValue]) {
+    if let Some(InValue::Int(n)) = args.get(1) {
+        state.total += n;
+        state.seen = true;
+    }
+}
+
+fn padint_sum_result(state: &PadintSum) -> VdfReturn {
+    if state.seen {
+        VdfReturn::custom(state.total.to_le_bytes().to_vec())
+    } else {
+        VdfReturn::null()
+    }
+}
 
 fn sdk_type_hook_panic(_args: BindArgs, _out: BindResult) {
     panic!("sdk_type_hook_panic");
@@ -628,6 +654,10 @@ villagesql::extension! {
         villagesql::func!(padint_with_width_impl, "padint_with_width",
             [villagesql::Type::String, villagesql::Type::Int] -> villagesql::custom!("padint"),
             deterministic: true, bind_and_check_types: padint_with_width_types),
+        villagesql::agg_func!(padint_sum_result, "padint_sum_with_width",
+            [villagesql::Type::String, villagesql::Type::Int] -> villagesql::custom!("padint"),
+            state: PadintSum, clear: padint_sum_clear, accumulate: padint_sum_acc,
+            bind_and_check_types: padint_with_width_types),
         villagesql::func!(sdk_identity_int_impl, "sdk_type_hook_panic",
             [villagesql::Type::Int] -> villagesql::Type::Int,
             bind_and_check_types: sdk_type_hook_panic),
