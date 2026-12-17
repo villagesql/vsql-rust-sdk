@@ -1952,10 +1952,13 @@ pub unsafe fn free_registration(registration: *mut vef_registration_t) {
     for &func_ptr in funcs.iter() {
         let func = Box::from_raw(func_ptr);
         let sig = Box::from_raw(func.signature);
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-            sig.params.cast_mut(),
-            sig.param_count as usize,
-        )));
+        // Null for a varargs function, which has no parameter list.
+        if !sig.params.is_null() {
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                sig.params.cast_mut(),
+                sig.param_count as usize,
+            )));
+        }
         drop(sig);
         drop(func);
     }
@@ -4617,7 +4620,18 @@ mod tests {
             free_registration(reg);
         }
     }
-
+    // A varargs function has no parameter list, so there is none to free.
+    #[test]
+    #[allow(clippy::ptr_as_ptr)]
+    fn free_registration_handles_varargs() {
+        let funcs = [crate::varargs_func!(echo, "v", [..] -> Type::Int)];
+        unsafe {
+            let reg = register(std::ptr::null(), &funcs, &[], &[], None);
+            assert!((*reg).error_msg.is_null());
+            assert!((*(**(*reg).funcs).signature).params.is_null());
+            free_registration(reg);
+        }
+    }
     #[test]
     fn register_with_null_arg_skips_gate() {
         unsafe {
