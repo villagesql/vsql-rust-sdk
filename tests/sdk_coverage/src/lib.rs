@@ -9,7 +9,8 @@
 )]
 
 use villagesql::{
-    InValue, MaybeParams, Params, PrerunArgs, PrerunResult, Resolved, TypeParameters, VdfReturn,
+    BindArgs, BindResult, InValue, MaybeParams, Params, PrerunArgs, PrerunResult, Resolved,
+    TypeParameters, VdfReturn,
 };
 
 // ── Identity functions ────────────────────────────────────────────────────────
@@ -515,6 +516,124 @@ pub fn tvector_default(p: &TvectorParams) -> Result<String, String> {
     Ok(format!("[{}]", vec!["0"; n].join(",")))
 }
 
+// ── Type hooks: bind_and_check_types ──────────────────────────────────────────
+
+/// The params of every vector argument joined end to end: `tvector(M)` and
+/// `tvector(N)` give `tvector(M+N)`. The server can't work that out: it only
+/// copies an argument's params, and rejects arguments whose params differ.
+///
+/// A literal such as `'[1,2]'` has no params yet, so this counts its elements and
+/// reports them in `out`.
+fn concat_params(args: BindArgs, out: &mut BindResult) -> Result<TvectorParams, String> {
+    let known = |i| {
+        let arg = args.at(i)?;
+        if arg.ty().custom_name() != Some("tvector") {
+            return None;
+        }
+        arg.params::<TvectorParams>()
+    };
+
+    // Literals take their element size from the first typed vector.
+    let bytes_per_elem = (0..args.len())
+        .find_map(known)
+        .map_or(4, |p| p.bytes_per_elem);
+
+    let mut dimension = 0;
+    for i in 0..args.len() {
+        let params = if let Some(params) = known(i) {
+            params
+        } else {
+            let text = args
+                .at(i)
+                .and_then(|arg| arg.const_str())
+                .ok_or_else(|| format!("argument {} is not a vector", i + 1))?;
+            let mut inferred = MaybeParams::empty();
+            tvector_encode(text, &mut inferred)?;
+            let params = TvectorParams {
+                dimension: inferred.get().map_or(0, |p| p.dimension),
+                bytes_per_elem,
+            };
+            out.set_arg_with_type(i, "tvector", &params);
+            params
+        };
+        if params.bytes_per_elem != bytes_per_elem {
+            return Err("cannot mix float and double vectors".to_string());
+        }
+        dimension += params.dimension;
+    }
+    Ok(TvectorParams {
+        dimension,
+        bytes_per_elem,
+    })
+}
+
+fn tvector_concat_types(args: BindArgs, mut out: BindResult) {
+    match concat_params(args, &mut out) {
+        Ok(params) => out.set_return(&params),
+        Err(e) => out.error(&e),
+    }
+}
+
+fn tvector_concat_impl(args: &[InValue]) -> VdfReturn {
+    let mut joined = Vec::new();
+    for arg in args {
+        match arg {
+            InValue::CustomWithParams { bytes, .. } => joined.extend_from_slice(bytes),
+            InValue::Null => return VdfReturn::null(),
+            _ => return VdfReturn::error("tvector_concat: expected tvector arguments"),
+        }
+    }
+    VdfReturn::custom(joined)
+}
+
+/// `padint_with_width('5', 42)` returns a `padint(5)`: the width comes from the
+/// text of the first argument, so it must be a constant.
+fn padint_with_width_types(args: BindArgs, mut out: BindResult) {
+    let width = args.at(0).and_then(|arg| arg.const_str()?.parse().ok());
+    match width {
+        Some(width) => out.set_return(&PadintParams { width }),
+        None => out.error("width must be a constant number in quotes"),
+    }
+}
+
+fn padint_with_width_impl(args: &[InValue]) -> VdfReturn {
+    match args.get(1) {
+        Some(InValue::Int(n)) => VdfReturn::custom(n.to_le_bytes().to_vec()),
+        Some(InValue::Null) => VdfReturn::null(),
+        _ => VdfReturn::error("padint_with_width: expected INT"),
+    }
+}
+/// `padint_sum_with_width('5', n)` sums `n` over a group and returns a
+/// `padint(5)`. It uses the same hook as `padint_with_width`.
+#[derive(Default)]
+pub struct PadintSum {
+    total: i64,
+    seen: bool,
+}
+
+fn padint_sum_clear(state: &mut PadintSum) {
+    *state = PadintSum::default();
+}
+
+fn padint_sum_acc(state: &mut PadintSum, args: &[InValue]) {
+    if let Some(InValue::Int(n)) = args.get(1) {
+        state.total += n;
+        state.seen = true;
+    }
+}
+
+fn padint_sum_result(state: &PadintSum) -> VdfReturn {
+    if state.seen {
+        VdfReturn::custom(state.total.to_le_bytes().to_vec())
+    } else {
+        VdfReturn::null()
+    }
+}
+
+fn sdk_type_hook_panic(_args: BindArgs, _out: BindResult) {
+    panic!("sdk_type_hook_panic");
+}
+
 // ── Extension registration ────────────────────────────────────────────────────
 
 villagesql::extension! {
@@ -525,6 +644,23 @@ villagesql::extension! {
             [villagesql::Type::Real] -> villagesql::Type::Real),
         villagesql::func!(sdk_warn_if_negative_impl, "sdk_warn_if_negative",
             [villagesql::Type::Int] -> villagesql::Type::Int),
+        villagesql::func!(tvector_concat_impl, "tvector_concat",
+            [villagesql::custom!("tvector"), villagesql::custom!("tvector")]
+                -> villagesql::custom!("tvector"),
+            deterministic: true, bind_and_check_types: tvector_concat_types),
+        villagesql::varargs_func!(tvector_concat_impl, "tvector_concat_all",
+            [..] -> villagesql::custom!("tvector"),
+            deterministic: true, bind_and_check_types: tvector_concat_types),
+        villagesql::func!(padint_with_width_impl, "padint_with_width",
+            [villagesql::Type::String, villagesql::Type::Int] -> villagesql::custom!("padint"),
+            deterministic: true, bind_and_check_types: padint_with_width_types),
+        villagesql::agg_func!(padint_sum_result, "padint_sum_with_width",
+            [villagesql::Type::String, villagesql::Type::Int] -> villagesql::custom!("padint"),
+            state: PadintSum, clear: padint_sum_clear, accumulate: padint_sum_acc,
+            bind_and_check_types: padint_with_width_types),
+        villagesql::func!(sdk_identity_int_impl, "sdk_type_hook_panic",
+            [villagesql::Type::Int] -> villagesql::Type::Int,
+            bind_and_check_types: sdk_type_hook_panic),
         villagesql::agg_func!(sdk_len_sum_result, "sdk_len_sum",
             [villagesql::Type::String] -> villagesql::Type::Int,
             state: LenSum, clear: sdk_len_sum_clear, accumulate: sdk_len_sum_acc),

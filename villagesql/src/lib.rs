@@ -59,6 +59,7 @@
 //! | A function taking any number of arguments | [`varargs_func!`] | `vsql_varargs` |
 //! | A custom SQL type, fixed size | [`custom_type!`] | `vsql_rational` |
 //! | A custom SQL type sized by its parameters | [`parameterized_type!`] | see `tests/sdk_coverage` |
+//! | A result type worked out from the arguments | [`func!`] with `bind_and_check_types:` | see `tests/sdk_coverage` |
 //!
 //! # Preview capabilities
 //!
@@ -681,6 +682,10 @@ pub struct FuncSettings {
     /// long result isn't truncated. `0` leaves it undeclared. Setting it needs VEF
     /// protocol 5.
     pub max_result_length: usize,
+    /// Generated `extern "C"` shim for the author's type hook, which works out
+    /// type parameters the server can't. `None` leaves them to the server.
+    /// Setting it needs VEF protocol 5.
+    pub bind_and_check_types: villagesql_sys::vef_bind_types_func_t,
 }
 
 impl FuncSettings {
@@ -689,6 +694,7 @@ impl FuncSettings {
         buffer_size: 0,
         deterministic: false,
         max_result_length: 0,
+        bind_and_check_types: None,
     };
 }
 
@@ -765,7 +771,10 @@ const TARGET_PROTOCOL: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_5;
 impl FuncDescriptor {
     /// The lowest protocol the server must support to run this function.
     fn required_protocol(&self) -> vef_protocol_t {
-        if self.settings.max_result_length > 0 || self.uses_binary() {
+        if self.settings.max_result_length > 0
+            || self.settings.bind_and_check_types.is_some()
+            || self.uses_binary()
+        {
             vef_protocol_t_VEF_PROTOCOL_5
         } else {
             MIN_PROTOCOL
@@ -972,6 +981,219 @@ impl<T> PrerunResult<'_, T> {
         unsafe {
             write_error_msg(msg.as_bytes(), self.inner.error_msg);
         }
+    }
+}
+
+// Bind and check types
+
+/// The arguments of a call, as seen by a `bind_and_check_types:` hook.
+///
+/// The hook runs while the server resolves the statement, before prerun and
+/// before any row is read. For each argument it sees the type, the type
+/// parameters if they are known, and the text of a constant string.
+#[derive(Clone, Copy)]
+pub struct BindArgs<'a> {
+    inner: &'a villagesql_sys::vef_bind_types_args_t,
+}
+
+impl<'a> BindArgs<'a> {
+    pub(crate) unsafe fn from_raw(raw: *const villagesql_sys::vef_bind_types_args_t) -> Self {
+        Self { inner: &*raw }
+    }
+
+    /// Number of arguments in the call.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.inner.arg_count as usize
+    }
+
+    /// True if the function was called with no arguments.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Argument `i`, or `None` if `i` is out of range.
+    #[must_use]
+    pub fn at(&self, i: usize) -> Option<BindArg<'a>> {
+        if i >= self.len() {
+            return None;
+        }
+        // SAFETY: `i` is in range, and the server fills each array with
+        // `arg_count` entries that stay valid for the call. Only a
+        // `const_values` entry may be null: that argument is not a constant
+        // string.
+        unsafe {
+            let params = TypeParams {
+                raw: &**self.inner.arg_params.add(i),
+            };
+            let text = *self.inner.const_values.add(i);
+            Some(BindArg {
+                ty: ArgType {
+                    inner: &**self.inner.arg_types.add(i),
+                },
+                params: (!params.is_empty()).then_some(params),
+                constant: (!text.is_null()).then(|| {
+                    let len = *self.inner.const_lengths.add(i);
+                    std::slice::from_raw_parts(text.cast::<u8>(), len)
+                }),
+            })
+        }
+    }
+}
+
+/// One argument as seen by a `bind_and_check_types:` hook.
+pub struct BindArg<'a> {
+    ty: ArgType<'a>,
+    params: Option<TypeParams<'a>>,
+    constant: Option<&'a [u8]>,
+}
+
+impl<'a> BindArg<'a> {
+    /// The argument's type.
+    #[must_use]
+    pub fn ty(&self) -> &ArgType<'a> {
+        &self.ty
+    }
+
+    /// The argument's type parameters as your params struct, or `None` if they
+    /// aren't known: the argument isn't a parameterized type, or is a constant
+    /// string whose parameters the hook has to work out.
+    ///
+    /// `P` must be the `params_type:` of the argument's own type. Check
+    /// [`ArgType::custom_name`] first if the argument could be another type.
+    #[must_use]
+    pub fn params<P: TypeParameters>(&self) -> Option<P> {
+        let key = canonical_key(self.params?);
+        Some(P::parse(Params::parse(&key)))
+    }
+
+    /// The text of a constant string argument, or `None` if it isn't one or
+    /// isn't valid UTF-8. Use [`const_bytes`](Self::const_bytes) to tell the two
+    /// apart.
+    #[must_use]
+    pub fn const_str(&self) -> Option<&'a str> {
+        std::str::from_utf8(self.constant?).ok()
+    }
+
+    /// The bytes of a constant string argument, or `None` if it isn't one.
+    ///
+    /// The server converts them to UTF-8 only for a parameter declared as
+    /// STRING. For any other parameter, such as a custom type, they arrive as
+    /// written.
+    #[must_use]
+    pub fn const_bytes(&self) -> Option<&'a [u8]> {
+        self.constant
+    }
+}
+
+/// Where a `bind_and_check_types:` hook writes its answer.
+///
+/// Anything the hook doesn't set is left to the server, except the return
+/// type's parameters: with a hook in place the server doesn't work those out, so
+/// a function that returns a parameterized type must call
+/// [`set_return`](Self::set_return).
+pub struct BindResult<'a> {
+    inner: &'a mut villagesql_sys::vef_bind_types_result_t,
+    arg_count: usize,
+}
+
+impl BindResult<'_> {
+    pub(crate) unsafe fn from_raw(
+        raw: *mut villagesql_sys::vef_bind_types_result_t,
+        arg_count: usize,
+    ) -> Self {
+        Self {
+            inner: &mut *raw,
+            arg_count,
+        }
+    }
+
+    /// Set the parameters of the function's return type.
+    pub fn set_return<P: TypeParameters>(&mut self, params: &P) {
+        // SAFETY: the server always supplies this slot.
+        unsafe { write_slot(self.inner.out_return_params, &params_string(params)) };
+    }
+
+    /// Set the parameters of argument `i`, for an argument the server couldn't
+    /// work out, such as a string literal passed as a parameterized type.
+    ///
+    /// In a varargs call, use [`set_arg_with_type`](Self::set_arg_with_type).
+    /// Parameters alone fail the statement. An `i` that is out of range fails it
+    /// too.
+    pub fn set_arg<P: TypeParameters>(&mut self, i: usize, params: &P) {
+        self.write_arg(self.inner.out_arg_params, i, &params_string(params));
+    }
+
+    /// Varargs only: read argument `i`, a string constant, as the custom type
+    /// `type_name`, which must be one of the extension's types. If the argument
+    /// already has a type, the server checks it against `type_name` instead, and
+    /// fails the statement if they differ.
+    ///
+    /// For a parameterized type, use [`set_arg_with_type`](Self::set_arg_with_type).
+    /// In a function with a fixed signature this does nothing: the signature
+    /// already gives each argument's type. An `i` that is out of range fails the
+    /// statement.
+    pub fn set_arg_type(&mut self, i: usize, type_name: &str) {
+        self.write_arg(self.inner.out_arg_types, i, type_name);
+    }
+
+    /// Varargs only: [`set_arg_type`](Self::set_arg_type) and
+    /// [`set_arg`](Self::set_arg) in one call.
+    pub fn set_arg_with_type<P: TypeParameters>(&mut self, i: usize, type_name: &str, params: &P) {
+        self.set_arg_type(i, type_name);
+        self.set_arg(i, params);
+    }
+
+    /// Fail the whole statement with a message.
+    pub fn error(mut self, msg: &str) {
+        self.fail(msg);
+    }
+
+    fn fail(&mut self, msg: &str) {
+        self.inner.type_ = vef_return_value_type_t_VEF_RESULT_ERROR;
+        // SAFETY: the server supplies a buffer of VEF_MAX_ERROR_LEN bytes.
+        unsafe { write_error_msg(msg.as_bytes(), self.inner.error_msg) };
+    }
+
+    /// Write `text` to entry `i` of one of the per-argument output arrays. The
+    /// array is null when the server has no use for it.
+    fn write_arg(
+        &mut self,
+        slots: *mut *mut villagesql_sys::vef_inferred_type_params_t,
+        i: usize,
+        text: &str,
+    ) {
+        if i >= self.arg_count {
+            self.fail(&format!(
+                "type hook set argument index {i}, but the call has {} argument(s)",
+                self.arg_count
+            ));
+        } else if !slots.is_null() {
+            // SAFETY: `i` is in range, and a non-null array holds `arg_count`
+            // valid slots.
+            unsafe { write_slot(*slots.add(i), text) };
+        }
+    }
+}
+
+/// `params` as the canonical `key=value,...` string the server expects.
+fn params_string<P: TypeParameters>(params: &P) -> String {
+    let pairs = params.to_strings();
+    canonical_params_string(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+}
+
+/// Write `text` to a slot the server supplied. If it doesn't fit, nothing is
+/// written and `overflow` is set, which makes the server fail the statement.
+///
+/// # Safety
+/// `slot` must be valid, and its `buf` must hold `max_buf_len` bytes.
+unsafe fn write_slot(slot: *mut villagesql_sys::vef_inferred_type_params_t, text: &str) {
+    let slot = &mut *slot;
+    slot.actual_len = text.len();
+    slot.overflow = text.len() > slot.max_buf_len;
+    if !slot.overflow {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), slot.buf.cast::<u8>(), text.len());
     }
 }
 
@@ -1186,6 +1408,25 @@ pub unsafe fn dispatch_prerun<T>(
     if panic_result.is_err() {
         let presult = PrerunResult::<T>::from_raw(result);
         presult.error("panic!() in dispatch_prerun");
+    }
+}
+
+/// Type hook runner: wrap the raw slots and call the author's hook.
+///
+/// # Safety
+/// `args` and `result` must be valid for the duration of the call.
+#[doc(hidden)]
+pub unsafe fn dispatch_bind_types(
+    f: fn(BindArgs, BindResult),
+    args: *mut villagesql_sys::vef_bind_types_args_t,
+    result: *mut villagesql_sys::vef_bind_types_result_t,
+) {
+    let args = BindArgs::from_raw(args);
+    let panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        f(args, BindResult::from_raw(result, args.len()));
+    }));
+    if panic_result.is_err() {
+        BindResult::from_raw(result, args.len()).error("panic!() in dispatch_bind_types");
     }
 }
 
@@ -1763,7 +2004,7 @@ unsafe fn build_func_ptr(d: &FuncDescriptor, protocol: vef_protocol_t) -> *mut v
         clear: d.clear,
         accumulate: d.accumulate,
         max_result_length: d.settings.max_result_length,
-        bind_and_check_types: None,
+        bind_and_check_types: d.settings.bind_and_check_types,
     }))
 }
 
@@ -2180,11 +2421,31 @@ macro_rules! __func_settings {
         // nothing, and clippy would warn in the author's crate.
         #[allow(clippy::needless_update)]
         let settings = $crate::FuncSettings {
-            $($key: $val,)*
+            $($key: $crate::__func_setting!($key, $val),)*
             ..$crate::FuncSettings::DEFAULT
         };
         settings
     }};
+}
+/// The value of one [`FuncSettings`] field. A hook is a Rust function, so it gets
+/// the `extern "C"` trampoline the server calls. Any other value is used as is.
+/// Internal to [`__func_settings!`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __func_setting {
+    (bind_and_check_types, $hook:expr) => {{
+        unsafe extern "C" fn __vsql_bind_types(
+            _ctx: *mut $crate::sys::vef_context_t,
+            args: *mut $crate::sys::vef_bind_types_args_t,
+            result: *mut $crate::sys::vef_bind_types_result_t,
+        ) {
+            $crate::dispatch_bind_types($hook, args, result);
+        }
+        ::core::option::Option::Some(__vsql_bind_types)
+    }};
+    ($key:ident, $val:expr) => {
+        $val
+    };
 }
 
 /// Builds the `Option<LifecycleHooks>` for [`extension!`] from its `on_init:`
@@ -2279,6 +2540,7 @@ macro_rules! __hooks {
 /// | `buffer_size:` | Bytes the server first reserves for the result. `0` asks for the server default. A longer result makes the server grow the buffer and call the function again, or is an error for a `state:` function. | `0` |
 /// | `deterministic:` | Whether the same arguments always give the same answer. | `false` |
 /// | `max_result_length:` | Longest STRING result in characters, or BINARY result in bytes, so a stored result isn't truncated. Only for a STRING or BINARY return; needs VEF protocol 5. | `0` |
+/// | `bind_and_check_types:` | Function that works out type parameters the server can't. See [below](#working-out-type-parameters). Needs VEF protocol 5. | none |
 ///
 /// # State keys
 ///
@@ -2334,6 +2596,50 @@ macro_rules! __hooks {
 ///     state: i64, prerun: setup);
 /// # let _ = d;
 /// ```
+///
+/// # Working out type parameters
+///
+/// When a function returns a [`parameterized_type!`], the server copies the
+/// parameters from an argument of the same type, and rejects arguments whose
+/// parameters differ. If that isn't right for your function, name a
+/// `fn(BindArgs, BindResult)` with `bind_and_check_types:`. It replaces those
+/// rules: it reads the arguments from [`BindArgs`] and writes the answer to
+/// [`BindResult`].
+///
+/// ```no_run
+/// # use villagesql::{BindArgs, BindResult, InValue, Params, TypeParameters, VdfReturn};
+/// # struct VecParams { dimension: usize }
+/// # impl TypeParameters for VecParams {
+/// #     fn parse(p: Params<'_>) -> Self {
+/// #         Self { dimension: p.get("dimension").and_then(|d| d.parse().ok()).unwrap_or(0) }
+/// #     }
+/// #     fn to_strings(&self) -> Vec<(String, String)> {
+/// #         vec![("dimension".to_string(), self.dimension.to_string())]
+/// #     }
+/// # }
+/// # fn concat(_args: &[InValue]) -> VdfReturn { VdfReturn::null() }
+/// // vec(M) joined to vec(N) is a vec(M+N).
+/// fn concat_types(args: BindArgs, mut out: BindResult) {
+///     let params = |i| args.at(i)?.params::<VecParams>();
+///     match (params(0), params(1)) {
+///         (Some(a), Some(b)) => out.set_return(&VecParams { dimension: a.dimension + b.dimension }),
+///         _ => out.error("vec_concat needs two vectors"),
+///     }
+/// }
+///
+/// let d = villagesql::func!(concat, "vec_concat",
+///     [villagesql::custom!("vec"), villagesql::custom!("vec")] -> villagesql::custom!("vec"),
+///     deterministic: true, bind_and_check_types: concat_types);
+/// # let _ = d;
+/// ```
+///
+/// The hook runs while the server resolves the statement, before prerun and
+/// before any row. It sees types and constant strings, never row values. In a
+/// prepared statement it runs at every `EXECUTE`, once each `?` has a value.
+///
+/// A string literal such as `'[1,2]'` has no parameters yet. To accept one, read
+/// it with [`BindArg::const_str`] and report its parameters with
+/// [`BindResult::set_arg`]. See `tests/sdk_coverage` for a hook that does.
 ///
 /// See `examples/vsql_call_index` for the complete crate.
 #[macro_export]
@@ -2503,8 +2809,8 @@ macro_rules! func {
 /// # let _ = d;
 /// ```
 ///
-/// Any combination of `buffer_size:`, `deterministic:`, and `max_result_length:`
-/// may follow, meaning the same as in [`func!`]:
+/// Any combination of `buffer_size:`, `deterministic:`, `max_result_length:`, and
+/// `bind_and_check_types:` may follow, meaning the same as in [`func!`]:
 ///
 /// ```no_run
 /// # use villagesql::{InValue, VdfReturn};
@@ -2596,8 +2902,12 @@ macro_rules! agg_func {
 /// **The server checks nothing about the arguments.** It does not check how many
 /// there are and it does not check their types, because a varargs function declares
 /// no signature to check against. Whatever SQL passes arrives in the slice. If the
-/// function needs a minimum count, or strings rather than integers, `prerun:` is the
-/// only place that can say so.
+/// function needs a minimum count, or strings rather than integers, check it in
+/// `prerun:` or in a `bind_and_check_types:` hook.
+///
+/// With no signature, a string literal meant as a custom type stays a string. A
+/// `bind_and_check_types:` hook can name its type with
+/// [`BindResult::set_arg_with_type`].
 ///
 /// # Forms
 ///
@@ -2607,8 +2917,9 @@ macro_rules! agg_func {
 /// | `prerun:` alone | The function validates its arguments but keeps nothing between rows |
 /// | Neither | The function accepts whatever it is given |
 ///
-/// Any form may end with any combination of `buffer_size:`, `deterministic:`, and
-/// `max_result_length:`, meaning the same as in [`func!`].
+/// Any form may end with any combination of `buffer_size:`, `deterministic:`,
+/// `max_result_length:`, and `bind_and_check_types:`, meaning the same as in
+/// [`func!`].
 ///
 /// With `state:`, the row function takes `fn(&mut T, &[InValue]) -> VdfReturn`.
 /// Without it, `fn(&[InValue]) -> VdfReturn`. A `state:` form may also name
@@ -4716,6 +5027,120 @@ mod tests {
             msg.to_str().unwrap(),
             "result of 10 bytes exceeds the 4-byte buffer; \
              request a larger buffer in prerun with request_buffer_size"
+        );
+    }
+
+    /// A type with one parameter, `n`, for testing type hooks.
+    struct OneParam(i64);
+
+    impl TypeParameters for OneParam {
+        fn parse(params: Params<'_>) -> Self {
+            Self(params.get("n").and_then(|n| n.parse().ok()).unwrap_or(0))
+        }
+        fn to_strings(&self) -> Vec<(String, String)> {
+            vec![("n".to_string(), self.0.to_string())]
+        }
+    }
+
+    #[test]
+    #[allow(clippy::ptr_as_ptr)]
+    fn type_hook_needs_protocol_5() {
+        fn hook(_: BindArgs, _: BindResult) {}
+        fn clear(_: &mut String) {}
+        fn accumulate(_: &mut String, _: &[InValue]) {}
+        fn total(_: &String) -> VdfReturn {
+            VdfReturn::null()
+        }
+        let varargs =
+            crate::varargs_func!(echo, "v", [..] -> Type::Int, bind_and_check_types: hook);
+        assert!(varargs.settings.bind_and_check_types.is_some());
+        assert_eq!(varargs.required_protocol(), vef_protocol_t_VEF_PROTOCOL_5);
+
+        let funcs = [
+            crate::func!(echo, "f", [] -> Type::Int, bind_and_check_types: hook),
+            crate::agg_func!(total, "a", [Type::Int] -> Type::Int,
+                state: String, clear: clear, accumulate: accumulate,
+                bind_and_check_types: hook),
+        ];
+        for func in &funcs {
+            assert_eq!(func.required_protocol(), vef_protocol_t_VEF_PROTOCOL_5);
+        }
+
+        unsafe {
+            let old = register_arg(vef_protocol_t_VEF_PROTOCOL_5 - 1);
+            let reg = register(&raw const old, &funcs, &[], &[], None);
+            assert!(!(*reg).error_msg.is_null());
+            free_registration(reg);
+
+            // At protocol 5 the server gets every hook.
+            let new = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
+            let reg = register(&raw const new, &funcs, &[], &[], None);
+            assert!((*reg).error_msg.is_null());
+            for i in 0..funcs.len() {
+                assert!((**(*reg).funcs.add(i)).bind_and_check_types.is_some());
+            }
+            free_registration(reg);
+        }
+    }
+
+    #[test]
+    fn const_bytes_returns_a_constant_that_is_not_utf8() {
+        let raw: vef_type_t = unsafe { std::mem::zeroed() };
+        let arg = |constant| BindArg {
+            ty: ArgType { inner: &raw },
+            params: None,
+            constant,
+        };
+
+        let text = arg(Some(b"abc"));
+        assert_eq!(text.const_str(), Some("abc"));
+        assert_eq!(text.const_bytes(), Some(&b"abc"[..]));
+
+        let not_utf8 = arg(Some(b"\xff"));
+        assert_eq!(not_utf8.const_str(), None);
+        assert_eq!(not_utf8.const_bytes(), Some(&b"\xff"[..]));
+
+        let not_constant = arg(None);
+        assert_eq!(not_constant.const_str(), None);
+        assert_eq!(not_constant.const_bytes(), None);
+    }
+    // What a type hook can get wrong: an index past the last argument, and
+    // params too long for the server's buffer.
+    #[test]
+    fn bind_result_reports_bad_index_and_overflow() {
+        let mut buf = [0u8; 4];
+        let mut slot = villagesql_sys::vef_inferred_type_params_t {
+            buf: buf.as_mut_ptr().cast(),
+            max_buf_len: buf.len(),
+            actual_len: 0,
+            overflow: false,
+        };
+        let mut slots = [&raw mut slot];
+        let mut err = [0 as c_char; VEF_MAX_ERROR_LEN as usize];
+        // SAFETY: an all-zero vef_bind_types_result_t is valid. Its
+        // `out_arg_types` stays null, as for a function with a fixed signature.
+        let mut raw: villagesql_sys::vef_bind_types_result_t = unsafe { std::mem::zeroed() };
+        raw.type_ = vef_return_value_type_t_VEF_RESULT_VALUE;
+        raw.error_msg = err.as_mut_ptr();
+        raw.out_arg_params = slots.as_mut_ptr();
+
+        // "n=5" fits, and the type name is skipped.
+        unsafe { BindResult::from_raw(&raw mut raw, 1) }.set_arg_with_type(0, "t", &OneParam(5));
+        assert_eq!((slot.actual_len, slot.overflow), (3, false));
+        assert_eq!(&buf, b"n=5\0");
+
+        // "n=12345" doesn't fit: its length is reported and nothing is written.
+        unsafe { BindResult::from_raw(&raw mut raw, 1) }.set_arg(0, &OneParam(12345));
+        assert_eq!((slot.actual_len, slot.overflow), (7, true));
+        assert_eq!(&buf, b"n=5\0");
+        assert_eq!(raw.type_, vef_return_value_type_t_VEF_RESULT_VALUE);
+
+        unsafe { BindResult::from_raw(&raw mut raw, 1) }.set_arg(1, &OneParam(5));
+        assert_eq!(raw.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
+        let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) };
+        assert_eq!(
+            msg.to_str().unwrap(),
+            "type hook set argument index 1, but the call has 1 argument(s)"
         );
     }
 }
