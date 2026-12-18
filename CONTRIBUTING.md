@@ -66,8 +66,9 @@ The crate has a stable target, `TARGET_PROTOCOL`, and a dev protocol, which is a
 ### When the server rolls
 
 1. Vendor the new headers and regenerate the bindings (see above). Set `VEF_PROTOCOL_CURRENT` in `villagesql-sys/src/lib.rs` to the new dev protocol. The `current_protocol_matches_header` test fails until it matches the header. `DEV_PROTOCOL` follows it, so `dev-abi` builds register at the new dev protocol.
-2. Leave `TARGET_PROTOCOL` and the `dev-abi` features alone.
-3. Say in the release notes that `dev-abi` builds against the old dev protocol no longer load.
+2. Re-record the MTR results of `dev-abi` tests that show `NEGOTIATED_PROTOCOL`, such as `binary_primary.result`.
+3. Leave `TARGET_PROTOCOL` and the `dev-abi` features alone.
+4. Say in the release notes that `dev-abi` builds against the old dev protocol no longer load.
 
 ### When the crate targets a new stable protocol
 
@@ -78,7 +79,8 @@ The crate has a stable target, `TARGET_PROTOCOL`, and a dev protocol, which is a
    - In its docs, change "Needs the `dev-abi` feature" to "Needs protocol N".
    - Move its tests from `cfg(feature = "dev-abi")` to the default build.
    - In its test crate, remove `features = ["dev-abi"]`, add the crate back to `default-members`, and change "dev protocol" in its MTR test to protocol N.
-3. Leave the features of the current dev protocol behind `dev-abi`.
+3. Re-record the MTR results that show `NEGOTIATED_PROTOCOL`. Those of the examples show the stable target.
+4. Leave the features of the current dev protocol behind `dev-abi`.
 
 ## Release checklist
 
