@@ -1,5 +1,5 @@
 INSTALL EXTENSION binary_primary;
-# The flag raises the extension to protocol 6 and reaches the server
+# The extension registers at the dev protocol and the flag reaches the server
 SELECT NEGOTIATED_PROTOCOL,
 JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].name') AS type_name,
 JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].binary_primary') AS binary_primary,

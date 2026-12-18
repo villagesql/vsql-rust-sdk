@@ -1,7 +1,9 @@
-//! SDK test: a type with `binary_primary: true`, which needs VEF protocol 6.
+//! SDK test: a type with `binary_primary: true`, which needs the dev protocol.
 //!
-//! A separate crate because the flag raises the whole extension to protocol 6,
-//! which only a development server accepts.
+//! A separate crate because the key needs the `dev-abi` feature, which registers
+//! the whole extension at the dev protocol, and only a development server accepts
+//! that. It is not a default workspace member, so a plain `cargo build` or
+//! `cargo test` does not turn the feature on for the other crates.
 //!
 //! `le_u32` is a `u32`. It is stored big-endian, but its binary form is
 //! little-endian, so a test can tell the two apart.

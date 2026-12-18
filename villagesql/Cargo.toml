@@ -10,6 +10,11 @@ readme = "README.md"
 keywords = ["sql", "database", "extension", "ffi", "villagesql"]
 categories = ["database", "api-bindings"]
 
+[features]
+# Register at the server's dev protocol, for features no released protocol has yet.
+# See the crate docs.
+dev-abi = []
+
 [dependencies]
 villagesql-sys = { path = "../villagesql-sys", version = "0.0.7" }
 paste = "1"

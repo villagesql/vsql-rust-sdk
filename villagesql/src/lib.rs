@@ -79,6 +79,23 @@
 //!
 //! See the [`preview`] module for the list, and `examples/vsql_ping` for the smallest
 //! working case.
+//!
+//! # Dev features
+//!
+//! An extension registers at VEF protocol 5 or lower. A feature that only the server's
+//! dev protocol has, such as `binary_primary:` on [`custom_type!`], needs the crate's
+//! `dev-abi` feature:
+//!
+//! ```toml
+//! villagesql = { version = "…", features = ["dev-abi"] }
+//! ```
+//!
+//! With it, the extension registers at the dev protocol of the headers this crate
+//! vendors. The server then needs `vsql_allow_preview_extensions=ON`, and its ABI must
+//! match those headers, which in practice means a nightly or development build from
+//! the same period. A protocol roll retires the dev protocol, so the extension must be
+//! rebuilt with a newer crate after each server release. Without the feature, using a
+//! dev feature is a compile error.
 
 pub use paste;
 pub use villagesql_sys as sys;
@@ -92,8 +109,8 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{OnceLock, PoisonError, RwLock};
 use villagesql_sys::{
     vef_func_desc_t, vef_postrun_args_t, vef_prerun_args_t, vef_prerun_result_t, vef_protocol_t,
-    vef_protocol_t_VEF_PROTOCOL_3, vef_protocol_t_VEF_PROTOCOL_5, vef_protocol_t_VEF_PROTOCOL_6,
-    vef_registration_t, vef_required_capability_t, vef_return_value_type_t_VEF_RESULT_ERROR,
+    vef_protocol_t_VEF_PROTOCOL_3, vef_protocol_t_VEF_PROTOCOL_5, vef_registration_t,
+    vef_required_capability_t, vef_return_value_type_t_VEF_RESULT_ERROR,
     vef_return_value_type_t_VEF_RESULT_NULL, vef_return_value_type_t_VEF_RESULT_VALUE,
     vef_return_value_type_t_VEF_RESULT_WARNING, vef_signature_t, vef_type_desc_t,
     vef_type_id_VEF_TYPE_BINARY, vef_type_id_VEF_TYPE_CUSTOM, vef_type_id_VEF_TYPE_INT,
@@ -737,7 +754,7 @@ pub struct TypeDescriptor {
     /// A type with one needs protocol 5.
     pub to_binary_vdf_name: *const c_char,
     /// Whether the binary form is the type's primary form, instead of text.
-    /// Needs `from_binary` and `to_binary`, and protocol 6.
+    /// Needs `from_binary` and `to_binary`, and the `dev-abi` feature.
     pub binary_primary: bool,
 }
 
@@ -768,6 +785,22 @@ const MIN_PROTOCOL: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_3;
 /// `register()` uses it whenever the server supports it.
 const TARGET_PROTOCOL: vef_protocol_t = vef_protocol_t_VEF_PROTOCOL_5;
 
+/// The server's dev protocol in the vendored headers. Only an extension built with the
+/// `dev-abi` feature registers at it, and only a server whose ABI matches those headers
+/// accepts it. A protocol roll retires it, so such an extension must then be rebuilt with
+/// a crate that has re-vendored the headers.
+const DEV_PROTOCOL: vef_protocol_t = villagesql_sys::VEF_PROTOCOL_CURRENT;
+const _: () = assert!(
+    DEV_PROTOCOL.is_multiple_of(2),
+    "VEF_PROTOCOL_CURRENT must be a dev protocol"
+);
+
+/// True when this crate is built with the `dev-abi` feature. The macros read it because
+/// they expand in the extension's crate, where `cfg!(feature = "dev-abi")` would test the
+/// extension's features instead of this crate's.
+#[doc(hidden)]
+pub const DEV_ABI: bool = cfg!(feature = "dev-abi");
+
 impl FuncDescriptor {
     /// The lowest protocol the server must support to run this function.
     fn required_protocol(&self) -> vef_protocol_t {
@@ -791,7 +824,7 @@ impl TypeDescriptor {
     /// The lowest protocol the server must support to load this type.
     fn required_protocol(&self) -> vef_protocol_t {
         if self.binary_primary {
-            vef_protocol_t_VEF_PROTOCOL_6
+            DEV_PROTOCOL
         } else if self.variable_length
             || !self.from_binary_vdf_name.is_null()
             || !self.to_binary_vdf_name.is_null()
@@ -2129,10 +2162,13 @@ fn check_func_settings(funcs: &[FuncDescriptor]) -> Option<String> {
     })
 }
 
-/// The protocol to register at: `TARGET_PROTOCOL`, or higher if the extension's
-/// features need it. If the server says it supports less than `TARGET_PROTOCOL`,
-/// the lowest those features need.
+/// The protocol to register at. With the `dev-abi` feature, always `DEV_PROTOCOL`.
+/// Otherwise `TARGET_PROTOCOL`, or higher if the extension's features need it. If the
+/// server says it supports less than `TARGET_PROTOCOL`, the lowest those features need.
 fn choose_protocol(server: Option<vef_protocol_t>, required: vef_protocol_t) -> vef_protocol_t {
+    if DEV_ABI {
+        return DEV_PROTOCOL;
+    }
     match server {
         Some(p) if p < TARGET_PROTOCOL => required,
         _ => TARGET_PROTOCOL.max(required),
@@ -2157,10 +2193,19 @@ pub unsafe fn register(
     caps: &[RequiredCapability],
     hooks: Option<LifecycleHooks>,
 ) -> *mut vef_registration_t {
-    let required = required_protocol(funcs, types, hooks);
+    let needed = required_protocol(funcs, types, hooks);
+    let required = if DEV_ABI { DEV_PROTOCOL } else { needed };
     let server = arg.as_ref().map(|a| a.protocol);
     let reg = build_registration(funcs, types, caps, choose_protocol(server, required), hooks);
     if let Some(msg) = check_func_settings(funcs) {
+        (*reg).error_msg = std::ffi::CString::new(msg).unwrap_or_default().into_raw();
+        return reg;
+    }
+    if !DEV_ABI && needed > TARGET_PROTOCOL {
+        let msg = format!(
+            "extension uses a feature of dev protocol {needed}. Build it with the villagesql \
+             crate's `dev-abi` feature"
+        );
         (*reg).error_msg = std::ffi::CString::new(msg).unwrap_or_default().into_raw();
         return reg;
     }
@@ -3817,9 +3862,13 @@ macro_rules! __binary_primary {
     ([$($fb_fn:ident)?] [$($tb_fn:ident)?] [false]) => {
         false
     };
-    ([$fb_fn:ident] [$tb_fn:ident] [true]) => {
+    ([$fb_fn:ident] [$tb_fn:ident] [true]) => {{
+        const _: () = assert!(
+            $crate::DEV_ABI,
+            "`binary_primary:` needs the villagesql crate's `dev-abi` feature"
+        );
         true
-    };
+    }};
     ([$($fb_fn:ident)?] [$($tb_fn:ident)?] [true]) => {
         compile_error!("`binary_primary:` needs both `from_binary:` and `to_binary:`")
     };
@@ -3913,8 +3962,8 @@ macro_rules! __binary_primary {
 /// `<type>::from_string`.
 ///
 /// The choice is permanent: `ALTER EXTENSION` refuses a version that turns
-/// `binary_primary` on or off for a type it keeps. The key needs VEF protocol 6,
-/// which is still in development.
+/// `binary_primary` on or off for a type it keeps. The key belongs to the server's dev
+/// protocol, so it needs the `dev-abi` feature (see the crate docs).
 ///
 /// # Optional keys
 ///
@@ -3922,7 +3971,7 @@ macro_rules! __binary_primary {
 /// |---|---|
 /// | `from_binary:` | `fn(&[u8]) -> Result<Vec<u8>, String>`, the encode from the type's binary form. `Err` rejects a bad value, as for `encode:`. Goes right after `compare:`. |
 /// | `to_binary:` | `fn(&[u8]) -> Result<Vec<u8>, String>`, the decode to the type's binary form, the inverse of `from_binary:`. `Err` fails the statement, as for `decode:`. Goes right after `from_binary:`. |
-/// | `binary_primary:` | `true` makes the binary form the type's primary form. Needs both `from_binary:` and `to_binary:`. Goes right after `to_binary:`. Needs VEF protocol 6. |
+/// | `binary_primary:` | `true` makes the binary form the type's primary form. Needs both `from_binary:` and `to_binary:`. Goes right after `to_binary:`. Needs the `dev-abi` feature. |
 /// | `hash:` | `fn(&[u8]) -> usize`. Without it the server hashes the raw bytes. |
 /// | `default:` | The type's default value, as a text literal |
 /// | `intrinsic_default_fn:` | `fn() -> Result<String, String>`, when the default must be computed |
@@ -4145,7 +4194,7 @@ macro_rules! custom_type {
 /// |---|---|
 /// | `from_binary:` | `fn(&[u8], &mut MaybeParams<P>) -> Result<Vec<u8>, String>`, the encode from the type's binary form, with the same contract as `encode:`. Goes right after `params_type:`. Needs VEF protocol 5. |
 /// | `to_binary:` | `fn(&[u8], &P) -> Result<Vec<u8>, String>`, the decode to the type's binary form, with the same contract as `decode:`. Goes right after `from_binary:`. Needs VEF protocol 5. |
-/// | `binary_primary:` | `true` makes the binary form the primary form, as for [`custom_type!`]. Goes right after `to_binary:`. Needs VEF protocol 6. |
+/// | `binary_primary:` | `true` makes the binary form the primary form, as for [`custom_type!`]. Goes right after `to_binary:`. Needs the `dev-abi` feature. |
 /// | `hash:` | `fn(&[u8], &P) -> usize`. Required in practice for floating-point data — see [`custom_type!`]. |
 /// | `default:` | The type's default value, as a text literal |
 /// | `intrinsic_default_fn:` | `fn(&P) -> Result<String, String>`, computed per parameter set |
@@ -4567,6 +4616,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     fn register_accepts_server_at_min_protocol() {
         let arg = register_arg(MIN_PROTOCOL);
         unsafe {
@@ -4593,6 +4643,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     fn choose_protocol_picks_target_or_falls_back() {
         let req = MIN_PROTOCOL;
         assert_eq!(choose_protocol(Some(TARGET_PROTOCOL), req), TARGET_PROTOCOL);
@@ -4602,13 +4653,10 @@ mod tests {
         );
         assert_eq!(choose_protocol(Some(TARGET_PROTOCOL - 1), req), req);
         assert_eq!(choose_protocol(None, req), TARGET_PROTOCOL);
-
-        // A feature newer than the target raises the registration to match.
-        let newer = TARGET_PROTOCOL + 1;
-        assert_eq!(choose_protocol(Some(newer), newer), newer);
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     fn register_uses_target_protocol_when_server_offers_it() {
         let arg = register_arg(TARGET_PROTOCOL);
         unsafe {
@@ -4664,6 +4712,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     fn register_accepts_variable_length_type_at_protocol_5() {
         let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
         let types = [varlen_type()];
@@ -4753,8 +4802,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "dev-abi")]
     #[allow(clippy::ptr_as_ptr)]
-    fn binary_primary_type_needs_protocol_6() {
+    fn binary_primary_type_registers_at_dev_protocol() {
         let ty = crate::custom_type!(
             type_name: "bp",
             persisted_length: 4,
@@ -4769,18 +4819,77 @@ mod tests {
         let types = [ty];
 
         let p5 = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
-        let p6 = register_arg(vef_protocol_t_VEF_PROTOCOL_6);
+        let dev = register_arg(DEV_PROTOCOL);
         unsafe {
             // Server offers 5: refused.
             let reg = register(&raw const p5, &[], &types, &[], None);
             assert!(!(*reg).error_msg.is_null());
             free_registration(reg);
 
-            // Server offers 6: registered at 6, with the flag set.
-            let reg = register(&raw const p6, &[], &types, &[], None);
+            // Server offers the dev protocol: registered at it, with the flag set.
+            let reg = register(&raw const dev, &[], &types, &[], None);
             assert!((*reg).error_msg.is_null());
-            assert_eq!((*reg).protocol, vef_protocol_t_VEF_PROTOCOL_6);
+            assert_eq!((*reg).protocol, DEV_PROTOCOL);
             assert!((&**(*reg).types).binary_primary);
+            free_registration(reg);
+        }
+    }
+
+    /// Without `dev-abi`, `custom_type!` refuses `binary_primary: true` at compile time.
+    /// A descriptor built by hand is refused at registration instead.
+    #[test]
+    #[cfg(not(feature = "dev-abi"))]
+    #[allow(clippy::ptr_as_ptr)]
+    fn binary_primary_without_dev_abi_is_refused() {
+        let mut ty = crate::custom_type!(
+            type_name: "bp",
+            persisted_length: 4,
+            max_decode_buffer_length: 16,
+            encode: varlen_encode,
+            decode: varlen_decode,
+            compare: varlen_compare,
+            from_binary: fb_from_binary,
+            to_binary: fb_from_binary,
+        );
+        ty.descriptor.binary_primary = true;
+        let types = [ty];
+
+        let dev = register_arg(DEV_PROTOCOL);
+        unsafe {
+            let reg = register(&raw const dev, &[], &types, &[], None);
+            assert!(!(*reg).error_msg.is_null());
+            let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
+            assert!(msg.contains("`dev-abi`"), "unexpected message: {msg}");
+            free_registration(reg);
+        }
+    }
+
+    /// With `dev-abi`, every extension registers at the dev protocol, whatever it uses.
+    #[test]
+    #[cfg(feature = "dev-abi")]
+    fn dev_abi_registers_at_dev_protocol() {
+        assert_eq!(choose_protocol(None, MIN_PROTOCOL), DEV_PROTOCOL);
+        assert_eq!(
+            choose_protocol(Some(TARGET_PROTOCOL), MIN_PROTOCOL),
+            DEV_PROTOCOL
+        );
+
+        let dev = register_arg(DEV_PROTOCOL);
+        let p5 = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
+        unsafe {
+            let reg = register(&raw const dev, &[], &[], &[], None);
+            assert!((*reg).error_msg.is_null());
+            assert_eq!((*reg).protocol, DEV_PROTOCOL);
+            free_registration(reg);
+
+            // A server that offers only a released protocol cannot load it.
+            let reg = register(&raw const p5, &[], &[], &[], None);
+            assert!(!(*reg).error_msg.is_null());
+            let msg = std::ffi::CStr::from_ptr((*reg).error_msg).to_str().unwrap();
+            assert!(
+                msg.contains("needs VEF protocol"),
+                "unexpected message: {msg}"
+            );
             free_registration(reg);
         }
     }
@@ -4823,6 +4932,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     fn register_accepts_max_result_length_at_protocol_5() {
         let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
         let funcs = [long_string_func()];
@@ -4837,6 +4947,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     fn register_accepts_max_result_length_on_binary_return() {
         let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5);
         #[allow(clippy::ptr_as_ptr)]
@@ -4851,6 +4962,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     fn register_rejects_hooks_below_protocol_5() {
         fn noop() {}
         let arg = register_arg(vef_protocol_t_VEF_PROTOCOL_5 - 1);
@@ -4868,6 +4980,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     fn register_sets_hooks_at_protocol_5() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static INITS: AtomicUsize = AtomicUsize::new(0);
@@ -4946,6 +5059,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     fn register_with_null_arg_skips_gate() {
         unsafe {
             let reg = register(std::ptr::null(), &[], &[], &[], None);
@@ -5059,6 +5173,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "dev-abi"))]
     #[allow(clippy::ptr_as_ptr)]
     fn type_hook_needs_protocol_5() {
         fn hook(_: BindArgs, _: BindResult) {}
