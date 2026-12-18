@@ -1,10 +1,11 @@
-# A type with `binary_primary: true` registers at protocol 6 with the flag set.
+# A type with `binary_primary: true` registers at the dev protocol with the flag
+# set.
 # Clients receive its values in the binary form, a string in the binary charset
 # is read as that form, and text goes in only through from_string.
 
 INSTALL EXTENSION binary_primary;
 
---echo # The flag raises the extension to protocol 6 and reaches the server
+--echo # The extension registers at the dev protocol and the flag reaches the server
 SELECT NEGOTIATED_PROTOCOL,
        JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].name') AS type_name,
        JSON_EXTRACT(REGISTRATION_JSON, '$.types[0].binary_primary') AS binary_primary,

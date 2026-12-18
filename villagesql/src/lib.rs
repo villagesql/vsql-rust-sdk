@@ -754,7 +754,7 @@ pub struct TypeDescriptor {
     /// A type with one needs protocol 5.
     pub to_binary_vdf_name: *const c_char,
     /// Whether the binary form is the type's primary form, instead of text.
-    /// Needs `from_binary` and `to_binary`, and protocol 6.
+    /// Needs `from_binary` and `to_binary`, and the `dev-abi` feature.
     pub binary_primary: bool,
 }
 
