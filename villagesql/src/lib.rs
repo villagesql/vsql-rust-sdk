@@ -4637,6 +4637,30 @@ mod tests {
         assert_eq!(no_buf.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
     }
 
+    /// State whose `Drop` panics, like an author's buggy state type.
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("drop");
+        }
+    }
+
+    #[test]
+    fn postrun_drop_panic_leaves_a_v0_0_7_result_alone() {
+        // v0.0.7 passes a 1-byte object as the postrun result.
+        let mut byte = 0xAB_u8;
+        let ctx = villagesql_sys::vef_context_t {
+            protocol: MIN_PROTOCOL,
+        };
+        // SAFETY: an all-zero vef_postrun_args_t is valid. We give it boxed state.
+        let mut args: vef_postrun_args_t = unsafe { std::mem::zeroed() };
+        args.user_data = Box::into_raw(Box::new(PanicsOnDrop)).cast();
+        unsafe {
+            dispatch_postrun::<PanicsOnDrop>(&raw const ctx, &raw mut args, (&raw mut byte).cast());
+        }
+        assert_eq!(byte, 0xAB, "a protocol 3 result must not be written");
+    }
+
     /// Run `read_in_values` over `vals` and report what it produced.
     fn read_strings(vals: &mut [villagesql_sys::vef_invalue_t]) -> Result<Vec<String>, String> {
         let mut ptrs: Vec<*mut villagesql_sys::vef_invalue_t> =
