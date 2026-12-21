@@ -79,10 +79,17 @@ ERROR HY000: VDF error in function 'tracked_func_panic': panic!() in dispatch_vd
 # 3. Panic: prerun
 SELECT SUM(tracked_prerun_panic()) AS total FROM t;
 ERROR HY000: Can't initialize function 'tracked_prerun_panic'; panic!() in dispatch_prerun
-# 4. Panic: postrun
+# 4. Panic: postrun hook. The statement succeeds and the panic is logged.
+include/save_error_log_position.inc
 SELECT SUM(tracked_postrun_panic()) AS total FROM t;
 total
 6
+include/assert_error_log.inc [server: 1, pattern: postrun of function .tracked_postrun_panic. failed: panic!.. in postrun]
+# 5. Panic: state Drop. The statement succeeds and the panic is logged.
+SELECT SUM(tracked_drop_panic()) AS total FROM t;
+total
+3
+include/assert_error_log.inc [server: 1, pattern: postrun of function .tracked_drop_panic. failed: panic!.. in state drop]
 DROP TABLE t;
 #1. Panic: result function
 SELECT sdk_len_sum(s) FROM (VALUES ROW('12'), ROW('34'), ROW('56')) AS t(s);

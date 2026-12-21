@@ -108,14 +108,14 @@ use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
 use std::sync::{OnceLock, PoisonError, RwLock};
 use villagesql_sys::{
-    vef_func_desc_t, vef_postrun_args_t, vef_prerun_args_t, vef_prerun_result_t, vef_protocol_t,
-    vef_protocol_t_VEF_PROTOCOL_3, vef_protocol_t_VEF_PROTOCOL_5, vef_registration_t,
-    vef_required_capability_t, vef_return_value_type_t_VEF_RESULT_ERROR,
-    vef_return_value_type_t_VEF_RESULT_NULL, vef_return_value_type_t_VEF_RESULT_VALUE,
-    vef_return_value_type_t_VEF_RESULT_WARNING, vef_signature_t, vef_type_desc_t,
-    vef_type_id_VEF_TYPE_BINARY, vef_type_id_VEF_TYPE_CUSTOM, vef_type_id_VEF_TYPE_INT,
-    vef_type_id_VEF_TYPE_REAL, vef_type_id_VEF_TYPE_STRING, vef_type_params_t, vef_type_t,
-    vef_vdf_args_t, vef_vdf_result_t, VEF_MAX_ERROR_LEN,
+    vef_func_desc_t, vef_postrun_args_t, vef_postrun_result_t, vef_prerun_args_t,
+    vef_prerun_result_t, vef_protocol_t, vef_protocol_t_VEF_PROTOCOL_3,
+    vef_protocol_t_VEF_PROTOCOL_5, vef_registration_t, vef_required_capability_t,
+    vef_return_value_type_t_VEF_RESULT_ERROR, vef_return_value_type_t_VEF_RESULT_NULL,
+    vef_return_value_type_t_VEF_RESULT_VALUE, vef_return_value_type_t_VEF_RESULT_WARNING,
+    vef_signature_t, vef_type_desc_t, vef_type_id_VEF_TYPE_BINARY, vef_type_id_VEF_TYPE_CUSTOM,
+    vef_type_id_VEF_TYPE_INT, vef_type_id_VEF_TYPE_REAL, vef_type_id_VEF_TYPE_STRING,
+    vef_type_params_t, vef_type_t, vef_vdf_args_t, vef_vdf_result_t, VEF_MAX_ERROR_LEN,
 };
 
 use crate::preview::RequiredCapability;
@@ -1253,17 +1253,19 @@ unsafe fn borrow_state<'a, T>(raw: *mut c_void) -> &'a mut T {
     &mut *(raw.cast::<T>())
 }
 
-/// Reclaim and drop the boxed state, freeing its memory.
+/// Reclaim and drop the boxed state, freeing its memory. Returns `true` if
+/// the state's `Drop` panicked.
 ///
 /// # Safety
 /// `raw` must be a pointer from `set_state` that hasn't been reclaimed yet.
 /// Call exactly once, from postrun.
-unsafe fn reclaim_state<T>(raw: *mut c_void) {
+#[must_use]
+unsafe fn reclaim_state<T>(raw: *mut c_void) -> bool {
     if raw.is_null() {
-        return;
+        return false;
     }
     let state = Box::from_raw(raw.cast::<T>());
-    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| drop(state)));
+    std::panic::catch_unwind(AssertUnwindSafe(|| drop(state))).is_err()
 }
 
 /// Helper to convert raw Protocol-3 VDF arguments into a `&[InValue]` slice.
@@ -1490,32 +1492,77 @@ pub unsafe fn dispatch_vdf_with_state<T>(
     report_panic(&panic_result, "dispatch_vdf_with_state", &mut *result);
 }
 
-/// Postrun runner: reclaim the state and drop the state allocated in prerun.
+/// Report a panic caught in postrun. Postrun runs after the statement's
+/// outcome is decided, so this doesn't fail the statement: the server writes
+/// the message to its error log.
+///
+/// Before protocol 5, the result is an empty struct (v0.0.7 passes a 1-byte
+/// object), so there is nothing to write. A v0.0.8 server negotiates protocol
+/// 5 but passes no message buffer.
 ///
 /// # Safety
-/// `args` is valid (set by prerun). `T` matches what prerun set.
+/// `ctx` must be valid or null. Null is read as the minimum protocol. At
+/// protocol 5 and above, `result` must be valid or null, and its `error_msg`
+/// must be null or point to `VEF_MAX_ERROR_LEN` bytes.
+unsafe fn report_postrun_panic(
+    name: &str,
+    ctx: *const villagesql_sys::vef_context_t,
+    result: *mut vef_postrun_result_t,
+) {
+    let protocol = ctx.as_ref().map_or(MIN_PROTOCOL, |c| c.protocol);
+    if protocol < vef_protocol_t_VEF_PROTOCOL_5 {
+        return;
+    }
+    let Some(result) = result.as_mut() else {
+        return;
+    };
+    result.type_ = vef_return_value_type_t_VEF_RESULT_ERROR;
+    if !result.error_msg.is_null() {
+        write_error_msg(format!("panic!() in {name}").as_bytes(), result.error_msg);
+    }
+}
+
+/// Postrun runner: reclaim the state and drop the state allocated in prerun.
+/// A panic in the state's `Drop` is reported on `result`.
+///
+/// # Safety
+/// `args` is valid (set by prerun). `T` matches what prerun set. `result` is
+/// valid or null. `ctx` is valid or null.
 #[doc(hidden)]
-pub unsafe fn dispatch_postrun<T>(args: *mut vef_postrun_args_t) {
-    reclaim_state::<T>((*args).user_data);
+pub unsafe fn dispatch_postrun<T>(
+    ctx: *const villagesql_sys::vef_context_t,
+    args: *mut vef_postrun_args_t,
+    result: *mut vef_postrun_result_t,
+) {
+    if reclaim_state::<T>((*args).user_data) {
+        report_postrun_panic("state drop", ctx, result);
+    }
 }
 
 /// Postrun runner that first calls the author's teardown hook, then reclaims
 /// and drops the state. The hook borrows the state, so the guaranteed Drop
-/// still runs immediately after.
+/// still runs immediately after. A panic in either is reported on `result`.
+/// If both panic, the hook's is reported.
 ///
 /// # Safety
-/// `args` is valid (set by prerun). `T` matches what prerun set.
+/// `args` is valid (set by prerun). `T` matches what prerun set. `result` is
+/// valid or null. `ctx` is valid or null.
 #[doc(hidden)]
-// TODO(villagesql-general): no error reporting on postrun panic
-#[doc(hidden)]
-pub unsafe fn dispatch_postrun_with_hook<T>(f: fn(&mut T), args: *mut vef_postrun_args_t) {
+pub unsafe fn dispatch_postrun_with_hook<T>(
+    f: fn(&mut T),
+    ctx: *const villagesql_sys::vef_context_t,
+    args: *mut vef_postrun_args_t,
+    result: *mut vef_postrun_result_t,
+) {
     let raw = (*args).user_data;
-    if !raw.is_null() {
-        let _panic_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            f(borrow_state::<T>(raw));
-        }));
+    let hook_panicked = !raw.is_null()
+        && std::panic::catch_unwind(AssertUnwindSafe(|| f(borrow_state::<T>(raw)))).is_err();
+    let drop_panicked = reclaim_state::<T>(raw);
+    if hook_panicked {
+        report_postrun_panic("postrun", ctx, result);
+    } else if drop_panicked {
+        report_postrun_panic("state drop", ctx, result);
     }
-    reclaim_state::<T>(raw);
 }
 
 /// The extension's load and unload hooks, as the `extern "C"` trampolines
@@ -1560,13 +1607,20 @@ pub unsafe fn dispatch_agg_prerun<T: Default>(
 }
 
 /// Aggregate postrun: reclaim and drop the accumulator allocated by
-/// [`dispatch_agg_prerun`].
+/// [`dispatch_agg_prerun`]. A panic in the state's `Drop` is reported on `result`.
 ///
 /// # Safety
-/// `args` is valid (set by prerun). `T` matches what prerun set.
+/// `args` is valid (set by prerun). `T` matches what prerun set. `result` is
+/// valid or null. `ctx` is valid or null.
 #[doc(hidden)]
-pub unsafe fn dispatch_agg_postrun<T>(args: *mut vef_postrun_args_t) {
-    reclaim_state::<AggState<T>>((*args).user_data);
+pub unsafe fn dispatch_agg_postrun<T>(
+    ctx: *const villagesql_sys::vef_context_t,
+    args: *mut vef_postrun_args_t,
+    result: *mut vef_postrun_result_t,
+) {
+    if reclaim_state::<AggState<T>>((*args).user_data) {
+        report_postrun_panic("state drop", ctx, result);
+    }
 }
 
 /// Aggregate clear: reset the accumulator at the start of each group. `clear`
@@ -2717,11 +2771,11 @@ macro_rules! func {
                 $crate::dispatch_prerun::<$state>($prerun, ctx, args, result);
             }
             unsafe extern "C" fn [< __vsql_postrun_ $impl_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_postrun_args_t,
-                _result: *mut $crate::sys::vef_postrun_result_t,
+                result: *mut $crate::sys::vef_postrun_result_t,
             ) {
-                $crate::dispatch_postrun_with_hook::<$state>($postrun, args);
+                $crate::dispatch_postrun_with_hook::<$state>($postrun, ctx, args, result);
             }
             static [< __VSQL_PARAMS_ $impl_fn:upper >]: &[$crate::Type] = &[$($param),*];
             let settings = $crate::__func_settings!($($key: $val),*);
@@ -2766,11 +2820,11 @@ macro_rules! func {
             }
             // postrun trampoline. auto-drops the state.
             unsafe extern "C" fn [< __vsql_postrun_ $impl_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_postrun_args_t,
-                _result: *mut $crate::sys::vef_postrun_result_t,
+                result: *mut $crate::sys::vef_postrun_result_t,
             ) {
-                $crate::dispatch_postrun::<$state>(args);
+                $crate::dispatch_postrun::<$state>(ctx, args, result);
             }
             static [< __VSQL_PARAMS_ $impl_fn:upper >]: &[$crate::Type] = &[$($param),*];
             let settings = $crate::__func_settings!($($key: $val),*);
@@ -2903,11 +2957,11 @@ macro_rules! agg_func {
             }
             // postrun trampoline: drops the state.
             unsafe extern "C" fn [< __vsql_postrun_ $result_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_postrun_args_t,
-                _result: *mut $crate::sys::vef_postrun_result_t,
+                result: *mut $crate::sys::vef_postrun_result_t,
             ) {
-                $crate::dispatch_agg_postrun::<$state>(args);
+                $crate::dispatch_agg_postrun::<$state>(ctx, args, result);
             }
             // clear trampoline: note the ABI has no result param here.
             unsafe extern "C" fn [< __vsql_clear_ $result_fn >](
@@ -3034,11 +3088,11 @@ macro_rules! varargs_func {
                 $crate::dispatch_prerun::<$state>($prerun, ctx, args, result);
             }
             unsafe extern "C" fn [< __vsql_postrun_ $impl_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_postrun_args_t,
-                _result: *mut $crate::sys::vef_postrun_result_t,
+                result: *mut $crate::sys::vef_postrun_result_t,
             ) {
-                $crate::dispatch_postrun_with_hook::<$state>($postrun, args);
+                $crate::dispatch_postrun_with_hook::<$state>($postrun, ctx, args, result);
             }
             let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
@@ -3080,11 +3134,11 @@ macro_rules! varargs_func {
             }
             // postrun trampoline: auto-drops the state.
             unsafe extern "C" fn [< __vsql_postrun_ $impl_fn >](
-                _ctx: *mut $crate::sys::vef_context_t,
+                ctx: *mut $crate::sys::vef_context_t,
                 args: *mut $crate::sys::vef_postrun_args_t,
-                _result: *mut $crate::sys::vef_postrun_result_t,
+                result: *mut $crate::sys::vef_postrun_result_t,
             ) {
-                $crate::dispatch_postrun::<$state>(args);
+                $crate::dispatch_postrun::<$state>(ctx, args, result);
             }
             let settings = $crate::__func_settings!($($key: $val),*);
             $crate::FuncDescriptor {
@@ -4546,6 +4600,65 @@ mod tests {
         let old = unsafe { PrerunArgs::from_raw(&raw const raw, MIN_PROTOCOL) };
         assert!(!old.is_const(0));
         assert!(old.const_at(0).is_none());
+    }
+
+    #[test]
+    fn postrun_panic_is_reported_only_at_protocol_5() {
+        let mut err = [0 as std::ffi::c_char; VEF_MAX_ERROR_LEN as usize];
+        // SAFETY: an all-zero vef_postrun_result_t is valid. We point it at `err`.
+        let mut result: vef_postrun_result_t = unsafe { std::mem::zeroed() };
+        result.error_msg = err.as_mut_ptr();
+
+        // Below protocol 5 the result is an empty struct, so nothing is written.
+        let old = villagesql_sys::vef_context_t {
+            protocol: villagesql_sys::vef_protocol_t_VEF_PROTOCOL_4,
+        };
+        unsafe { report_postrun_panic("postrun", &raw const old, &raw mut result) };
+        assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_VALUE);
+        assert_eq!(err[0], 0);
+
+        // A null ctx is read as the minimum protocol, so nothing is written.
+        unsafe { report_postrun_panic("postrun", std::ptr::null(), &raw mut result) };
+        assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_VALUE);
+
+        // At protocol 5 the result is marked an error and the message is written.
+        let p5 = villagesql_sys::vef_context_t {
+            protocol: vef_protocol_t_VEF_PROTOCOL_5,
+        };
+        unsafe { report_postrun_panic("postrun", &raw const p5, &raw mut result) };
+        assert_eq!(result.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
+        let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) };
+        assert_eq!(msg.to_str().unwrap(), "panic!() in postrun");
+
+        // A v0.0.8 server is protocol 5 but passes no buffer: mark the error, don't write.
+        // SAFETY: as above; `error_msg` stays null.
+        let mut no_buf: vef_postrun_result_t = unsafe { std::mem::zeroed() };
+        unsafe { report_postrun_panic("state drop", &raw const p5, &raw mut no_buf) };
+        assert_eq!(no_buf.type_, vef_return_value_type_t_VEF_RESULT_ERROR);
+    }
+
+    /// State whose `Drop` panics, like an author's buggy state type.
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("drop");
+        }
+    }
+
+    #[test]
+    fn postrun_drop_panic_leaves_a_v0_0_7_result_alone() {
+        // v0.0.7 passes a 1-byte object as the postrun result.
+        let mut byte = 0xAB_u8;
+        let ctx = villagesql_sys::vef_context_t {
+            protocol: MIN_PROTOCOL,
+        };
+        // SAFETY: an all-zero vef_postrun_args_t is valid. We give it boxed state.
+        let mut args: vef_postrun_args_t = unsafe { std::mem::zeroed() };
+        args.user_data = Box::into_raw(Box::new(PanicsOnDrop)).cast();
+        unsafe {
+            dispatch_postrun::<PanicsOnDrop>(&raw const ctx, &raw mut args, (&raw mut byte).cast());
+        }
+        assert_eq!(byte, 0xAB, "a protocol 3 result must not be written");
     }
 
     /// Run `read_in_values` over `vals` and report what it produced.
