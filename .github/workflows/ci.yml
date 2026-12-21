@@ -67,7 +67,11 @@ jobs:
           components: clippy
 
       - name: Run Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings -W clippy::pedantic
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::pedantic
+
+      # --all-features turns on dev-abi, which skips the tests that only build without it.
+      - name: Run Clippy without dev-abi
+        run: cargo clippy --all-targets -- -D warnings -W clippy::pedantic
 
   build:
     name: Build
@@ -81,6 +85,9 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test
+
+      - name: Run SDK tests with dev-abi
+        run: cargo test -p villagesql --features dev-abi
 
   check-bindings:
     name: Check bindings are up to date

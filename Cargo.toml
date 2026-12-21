@@ -41,7 +41,6 @@ default-members = [
     "examples/vsql_sys_var",
     "examples/vsql_varargs",
     "examples/vsql_varlen",
-    "tests/binary_primary",
     "tests/sdk_coverage",
 ]
 resolver = "2"
