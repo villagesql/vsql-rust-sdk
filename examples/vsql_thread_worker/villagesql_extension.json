@@ -1,0 +1,10 @@
+{
+  "name": "vsql_thread_worker",
+  "label": "vsql_thread_worker",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: exercises the vsql::preview::thread_worker capability",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Community",
+  "build_model": "cargo"
+}

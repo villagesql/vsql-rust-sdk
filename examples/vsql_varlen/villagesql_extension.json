@@ -1,0 +1,10 @@
+{
+  "name": "vsql_varlen",
+  "label": "vsql_varlen",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: provides a variable-length tag type",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Community",
+  "build_model": "cargo"
+}

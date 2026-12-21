@@ -1,0 +1,10 @@
+{
+  "name": "vsql_agg_sum",
+  "label": "vsql_agg_sum",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: an aggregate VDF reimplementing SUM via clear/accumulate/result",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Community",
+  "build_model": "cargo"
+}

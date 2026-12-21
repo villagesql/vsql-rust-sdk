@@ -1,0 +1,10 @@
+{
+  "name": "vsql_ping",
+  "label": "vsql_ping",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: exercises the vsql::preview::ping capability",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Community",
+  "build_model": "cargo"
+}

@@ -1,0 +1,10 @@
+{
+  "name": "binary_primary",
+  "label": "binary_primary",
+  "version": "0.1.0",
+  "description": "SDK test: a type whose binary form is its primary form",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Contributors",
+  "build_model": "cargo"
+}
