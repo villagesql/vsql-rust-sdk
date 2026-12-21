@@ -51,7 +51,7 @@ jobs:
     # a copy of this repository outside villagesql has neither the token nor the signatures
     if: github.repository_owner == 'villagesql' && github.event_name != 'workflow_dispatch' && github.event_name != 'push'
     # latest release that includes a bugfix for prow acting with a pat
-    uses: cncf/prow-github-actions/.github/workflows/prow.yml@F60000f809db80fb27d55a752977d01be5c4ae9ab
+    uses: cncf/prow-github-actions/.github/workflows/prow.yml@60000f809db80fb27d55a752977d01be5c4ae9ab
     secrets:
       token: ${{ secrets.PROW_BOT_TOKEN }}
     with:
@@ -62,7 +62,7 @@ jobs:
 
   label-sync:
     if: github.repository_owner == 'villagesql' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
-    uses: cncf/prow-github-actions/.github/workflows/prow.yml@F60000f809db80fb27d55a752977d01be5c4ae9ab
+    uses: cncf/prow-github-actions/.github/workflows/prow.yml@60000f809db80fb27d55a752977d01be5c4ae9ab
     secrets:
       token: ${{ secrets.PROW_BOT_TOKEN }}
     with:
