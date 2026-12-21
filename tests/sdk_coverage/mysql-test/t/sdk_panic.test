@@ -114,6 +114,7 @@ CREATE TABLE tv_panic (id INT, tv sdk_coverage.tvector(13) NOT NULL);
 #  2. function, with state
 #  3. prerun, with state
 #  4. postrun, with state
+#  5. state Drop, with state
 
 --echo # 1. Panic: stateless function (86 is panic)
 SELECT sdk_warn_if_negative(2);
@@ -132,9 +133,16 @@ SELECT SUM(tracked_func_panic()) AS total FROM t;
 --error ER_CANT_INITIALIZE_UDF
 SELECT SUM(tracked_prerun_panic()) AS total FROM t;
 
-# TODO(villagesql-general): no postrun error reporting
---echo # 4. Panic: postrun
+--echo # 4. Panic: postrun hook. The statement succeeds and the panic is logged.
+--source include/save_error_log_position.inc
 SELECT SUM(tracked_postrun_panic()) AS total FROM t;
+--let $error_pattern = postrun of function .tracked_postrun_panic. failed: panic!.. in postrun
+--source include/assert_error_log.inc
+
+--echo # 5. Panic: state Drop. The statement succeeds and the panic is logged.
+SELECT SUM(tracked_drop_panic()) AS total FROM t;
+--let $error_pattern = postrun of function .tracked_drop_panic. failed: panic!.. in state drop
+--source include/assert_error_log.inc
 
 DROP TABLE t;
 
