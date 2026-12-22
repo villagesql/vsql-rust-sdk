@@ -4725,6 +4725,9 @@ mod tests {
             protocol,
             mysql_version: version,
             vef_version: version,
+            // No slots are filled. Slots added later stay null too.
+            // SAFETY: every remaining field is a raw pointer, for which zero is null.
+            ..unsafe { std::mem::zeroed() }
         }
     }
 

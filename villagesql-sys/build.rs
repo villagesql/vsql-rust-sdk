@@ -48,6 +48,20 @@ fn regenerate() {
             .allowlist_var("VEF_.*")
             .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
 
+        // A preview header that includes types.h, such as ping.h for its slot
+        // header, would otherwise emit every type of types.h again. types.rs
+        // already defines them in the same module.
+        if out_file != "types.rs" {
+            builder = builder.blocklist_file(".*/types\\.h");
+        }
+
+        // types.h only forward-declares the slot sub-structs, which their
+        // feature headers define. Skip them here so the two include!s don't
+        // collide.
+        if out_file == "types.rs" {
+            builder = builder.blocklist_type("vef_ping_service_t");
+        }
+
         // sql_query.h only forward-declares vef_thread_handle_t, since its
         // already defined by thread_worker.rs. Skip it here so the two
         // include!s don't collide.

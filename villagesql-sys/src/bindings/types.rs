@@ -48,16 +48,33 @@ const _: () = {
     ["Offset of field: vef_context_t::protocol"]
         [::std::mem::offset_of!(vef_context_t, protocol) - 0usize];
 };
+pub const vef_slot_tag_t_VEF_SLOT_TAG_NONE: vef_slot_tag_t = 0;
+pub const vef_slot_tag_t_VEF_SLOT_TAG_PING_SERVICE: vef_slot_tag_t = 1;
+pub const vef_slot_tag_t_VEF_SLOT_TAG_LAST: vef_slot_tag_t = 1;
+pub type vef_slot_tag_t = u32;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct vef_slot_header_t {
+    pub tag: vef_slot_tag_t,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of vef_slot_header_t"][::std::mem::size_of::<vef_slot_header_t>() - 4usize];
+    ["Alignment of vef_slot_header_t"][::std::mem::align_of::<vef_slot_header_t>() - 4usize];
+    ["Offset of field: vef_slot_header_t::tag"]
+        [::std::mem::offset_of!(vef_slot_header_t, tag) - 0usize];
+};
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct vef_register_arg_t {
     pub protocol: vef_protocol_t,
     pub mysql_version: vef_version_t,
     pub vef_version: vef_version_t,
+    pub ping: *const vef_ping_service_t,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of vef_register_arg_t"][::std::mem::size_of::<vef_register_arg_t>() - 56usize];
+    ["Size of vef_register_arg_t"][::std::mem::size_of::<vef_register_arg_t>() - 64usize];
     ["Alignment of vef_register_arg_t"][::std::mem::align_of::<vef_register_arg_t>() - 8usize];
     ["Offset of field: vef_register_arg_t::protocol"]
         [::std::mem::offset_of!(vef_register_arg_t, protocol) - 0usize];
@@ -65,6 +82,8 @@ const _: () = {
         [::std::mem::offset_of!(vef_register_arg_t, mysql_version) - 8usize];
     ["Offset of field: vef_register_arg_t::vef_version"]
         [::std::mem::offset_of!(vef_register_arg_t, vef_version) - 32usize];
+    ["Offset of field: vef_register_arg_t::ping"]
+        [::std::mem::offset_of!(vef_register_arg_t, ping) - 56usize];
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
