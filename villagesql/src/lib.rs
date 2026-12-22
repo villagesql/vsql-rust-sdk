@@ -2236,8 +2236,9 @@ fn choose_protocol(server: Option<vef_protocol_t>, required: vef_protocol_t) -> 
 /// Panics if the number of functions or types exceeds `u32::MAX`.
 ///
 /// # Safety
-/// `arg` must be null or point to a valid `vef_register_arg_t`. All descriptor
-/// fields must be valid for `'static`.
+/// `arg` must be null or point to the server's `vef_register_arg_t`, which can
+/// be shorter than this crate's when the server is older. Only its `protocol`
+/// field is read. All descriptor fields must be valid for `'static`.
 #[must_use]
 #[doc(hidden)]
 pub unsafe fn register(
@@ -2249,7 +2250,9 @@ pub unsafe fn register(
 ) -> *mut vef_registration_t {
     let needed = required_protocol(funcs, types, hooks);
     let required = if DEV_ABI { DEV_PROTOCOL } else { needed };
-    let server = arg.as_ref().map(|a| a.protocol);
+    // Reads only the field. A reference to the whole struct would cover fields
+    // an older server's struct does not have.
+    let server = (!arg.is_null()).then(|| (*arg).protocol);
     let reg = build_registration(funcs, types, caps, choose_protocol(server, required), hooks);
     if let Some(msg) = check_func_settings(funcs) {
         (*reg).error_msg = std::ffi::CString::new(msg).unwrap_or_default().into_raw();
@@ -4725,6 +4728,9 @@ mod tests {
             protocol,
             mysql_version: version,
             vef_version: version,
+            // No slots are filled. Slots added later stay null too.
+            // SAFETY: every remaining field is a raw pointer, for which zero is null.
+            ..unsafe { std::mem::zeroed() }
         }
     }
 

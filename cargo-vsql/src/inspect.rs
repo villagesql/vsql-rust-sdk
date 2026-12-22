@@ -463,6 +463,8 @@ fn register_through(lib_path: &Path, offered: u32) -> Result<Registration> {
             protocol: offered,
             mysql_version: MYSQL_VERSION,
             vef_version: sys::SDK_VERSION,
+            // The tool fills no slots. Slots added later stay null too.
+            ..std::mem::zeroed()
         };
         let registration = register(&raw mut register_arg);
         if registration.is_null() {
