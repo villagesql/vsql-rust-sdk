@@ -90,6 +90,11 @@ SELECT SUM(tracked_drop_panic()) AS total FROM t;
 total
 3
 include/assert_error_log.inc [server: 1, pattern: postrun of function .tracked_drop_panic. failed: panic!.. in state drop]
+# 6. Error: postrun hook returns Err. The statement succeeds and the error is logged.
+SELECT SUM(tracked_postrun_err()) AS total FROM t;
+total
+6
+include/assert_error_log.inc [server: 1, pattern: postrun of function .tracked_postrun_err. failed: tracked_postrun_err]
 DROP TABLE t;
 #1. Panic: result function
 SELECT sdk_len_sum(s) FROM (VALUES ROW('12'), ROW('34'), ROW('56')) AS t(s);
