@@ -80,6 +80,10 @@ fn tracked_postrun_panic(_state: &mut Tracked) {
     panic!("tracked_postrun_panic");
 }
 
+fn tracked_postrun_err(_state: &mut Tracked) -> Result<(), String> {
+    Err("tracked_postrun_err".to_string())
+}
+
 /// State whose `Drop` panics, for the postrun drop path.
 struct DropPanic;
 
@@ -702,6 +706,10 @@ villagesql::extension! {
             state: Tracked, prerun: tracked_prerun, postrun: tracked_postrun),
         villagesql::func!(tracked, "tracked_postrun_panic", [] -> villagesql::Type::Int,
             state: Tracked, prerun: tracked_prerun, postrun: tracked_postrun_panic),
+        villagesql::func!(tracked, "tracked_postrun_err", [] -> villagesql::Type::Int,
+            state: Tracked, prerun: tracked_prerun, postrun: tracked_postrun_err),
+        villagesql::varargs_func!(tracked, "tracked_varargs_postrun_err", [..] -> villagesql::Type::Int,
+            state: Tracked, prerun: tracked_prerun, postrun: tracked_postrun_err),
         villagesql::func!(drop_panic, "tracked_drop_panic", [] -> villagesql::Type::Int,
             state: DropPanic, prerun: drop_panic_prerun),
     ],

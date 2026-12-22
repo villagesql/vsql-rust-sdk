@@ -115,6 +115,7 @@ CREATE TABLE tv_panic (id INT, tv sdk_coverage.tvector(13) NOT NULL);
 #  3. prerun, with state
 #  4. postrun, with state
 #  5. state Drop, with state
+#  6. postrun Err, with state
 
 --echo # 1. Panic: stateless function (86 is panic)
 SELECT sdk_warn_if_negative(2);
@@ -142,6 +143,11 @@ SELECT SUM(tracked_postrun_panic()) AS total FROM t;
 --echo # 5. Panic: state Drop. The statement succeeds and the panic is logged.
 SELECT SUM(tracked_drop_panic()) AS total FROM t;
 --let $error_pattern = postrun of function .tracked_drop_panic. failed: panic!.. in state drop
+--source include/assert_error_log.inc
+
+--echo # 6. Error: postrun hook returns Err. The statement succeeds and the error is logged.
+SELECT SUM(tracked_postrun_err()) AS total FROM t;
+--let $error_pattern = postrun of function .tracked_postrun_err. failed: tracked_postrun_err
 --source include/assert_error_log.inc
 
 DROP TABLE t;
