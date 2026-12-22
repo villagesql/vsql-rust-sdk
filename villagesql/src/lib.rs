@@ -1021,6 +1021,9 @@ impl<T> PrerunResult<'_, T> {
 /// an error. Postrun runs after the statement's outcome is decided, so an
 /// `Err` doesn't fail the statement. The server writes it to its error log.
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a `postrun:` hook must return `()` or `Result<(), String>`, not `{Self}`"
+)]
 pub trait PostrunReturn {
     fn into_result(self) -> Result<(), String>;
 }
