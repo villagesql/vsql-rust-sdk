@@ -53,6 +53,11 @@ fn setting_combos_compile() {
     let _ = villagesql::func!(counted, "h", [] -> Type::Int,
         state: i64, prerun: setup, postrun: teardown, buffer_size: 32, deterministic: true);
 
+    // Prerun without state, alone and with settings.
+    let _ = villagesql::func!(plain, "q", [Type::Int] -> Type::String, prerun: validate);
+    let _ = villagesql::func!(plain, "r", [Type::Int] -> Type::String,
+        prerun: validate, buffer_size: 32, deterministic: true);
+
     // agg_func!
     let _ = villagesql::agg_func!(total, "i", [Type::Int] -> Type::Int,
         state: i64, clear: clear, accumulate: accumulate);

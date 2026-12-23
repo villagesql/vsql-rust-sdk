@@ -16,6 +16,19 @@ SELECT sdk_warn_if_negative(0);
 SELECT sdk_warn_if_negative(-5);
 SELECT sdk_warn_if_negative(NULL);
 
+--echo # func! prerun without state
+SELECT sdk_repeat('ab', 3);
+--echo # A result longer than the starting buffer (8, rounded up to 1024) still grows: 1200 bytes
+SELECT LENGTH(sdk_repeat('ab', 600));
+--echo # Error: prerun rejects a constant NULL count
+--error ER_CANT_INITIALIZE_UDF
+SELECT sdk_repeat('ab', NULL);
+--echo # A NULL count from a column isn't a constant, so prerun admits it
+CREATE TABLE rn (n INT);
+INSERT INTO rn VALUES (NULL);
+SELECT sdk_repeat('ab', n) FROM rn;
+DROP TABLE rn;
+
 --echo # Type: counter (i64, decimal string)
 SELECT counter::from_string('42');
 SELECT counter::from_string('-7');
