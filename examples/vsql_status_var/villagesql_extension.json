@@ -1,0 +1,10 @@
+{
+  "name": "vsql_status_var",
+  "label": "vsql_status_var",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: exercises the vsql::status_var capability",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Community",
+  "build_model": "cargo"
+}

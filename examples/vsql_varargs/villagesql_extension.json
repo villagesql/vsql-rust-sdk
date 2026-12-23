@@ -1,0 +1,10 @@
+{
+  "name": "vsql_varargs",
+  "label": "vsql_varargs",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: a varargs VDF that joins a variable number of string arguments",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Community",
+  "build_model": "cargo"
+}

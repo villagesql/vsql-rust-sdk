@@ -1,0 +1,10 @@
+{
+  "name": "vsql_sql_query",
+  "label": "vsql_sql_query",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: in-process SQL from a worker thread via the sql_query preview capability",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Community",
+  "build_model": "cargo"
+}

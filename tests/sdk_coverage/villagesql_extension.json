@@ -1,0 +1,10 @@
+{
+  "name": "sdk_coverage",
+  "label": "sdk_coverage",
+  "version": "0.1.0",
+  "description": "SDK coverage tests",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Contributors",
+  "build_model": "cargo"
+}

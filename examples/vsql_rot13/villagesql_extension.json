@@ -1,0 +1,10 @@
+{
+  "name": "vsql_rot13",
+  "label": "vsql_rot13",
+  "version": "0.1.0",
+  "description": "Example VillageSQL extension: provides rot13(STRING) -> STRING",
+  "maturity": "dev",
+  "license": "GPL-2.0",
+  "author": "VillageSQL Community",
+  "build_model": "cargo"
+}
