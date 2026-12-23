@@ -14,21 +14,19 @@
 // along with this program; if not, see <https://www.gnu.org/licenses/>.
 
 // =============================================================================
-// VEF PREVIEW ABI HEADER — UNSTABLE BINARY INTERFACE
+// VEF LEGACY ABI HEADER — FROZEN REGISTRY FORM
 // =============================================================================
-// This header is both:
-//   - an ABI header — extension authors should use the C++ API in
-//     <villagesql/vsql.h>, not these raw types. See villagesql/abi/README.md.
-//   - a preview capability — API and ABI may change or be removed without
-//     notice. See villagesql/preview/README.md.
+// The preview capability registry form of ping, which the Rust SDK uses at
+// protocols 3 and 5. Extensions built with this SDK reach ping through its
+// service slot instead (abi/preview/ping.h). This header is frozen: the
+// released Rust crate vendors it, so any change breaks that crate. It is
+// removed once the Rust SDK moves to slots. See villagesql/abi/README.md.
 // =============================================================================
 
-#ifndef VILLAGESQL_ABI_PREVIEW_PING_H
-#define VILLAGESQL_ABI_PREVIEW_PING_H
+#ifndef VILLAGESQL_ABI_LEGACY_PING_H
+#define VILLAGESQL_ABI_LEGACY_PING_H
 
 #include <stdint.h>
-
-#include "../types.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,8 +37,6 @@ extern "C" {
 // A trivial capability used to exercise and test the preview capability
 // registration system. The server provides a single ping() function that
 // returns a monotonically incrementing counter.
-//
-// Capability name: VEF_PREVIEW_PING_NAME
 
 #define VEF_PREVIEW_PING_NAME "vsql::preview::ping"
 
@@ -62,19 +58,8 @@ typedef struct {
   vef_ping_fn ping;
 } vef_preview_ping_t;
 
-// Service slot form of ping, reached through vef_register_arg_t.ping. It
-// replaces the registry capability above for extensions that register at
-// VEF_PING_SLOT_PROTOCOL or later.
-typedef struct vef_ping_service_t {
-  // tag = VEF_SLOT_TAG_PING_SERVICE
-  vef_slot_header_t header;
-
-  // protocol >= VEF_PING_SLOT_PROTOCOL
-  vef_ping_fn ping;
-} vef_ping_service_t;
-
 #ifdef __cplusplus
 }
 #endif
 
-#endif  // VILLAGESQL_ABI_PREVIEW_PING_H
+#endif  // VILLAGESQL_ABI_LEGACY_PING_H

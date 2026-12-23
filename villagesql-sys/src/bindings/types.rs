@@ -66,6 +66,11 @@ const _: () = {
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct vef_ping_service_t {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct vef_register_arg_t {
     pub protocol: vef_protocol_t,
     pub mysql_version: vef_version_t,
