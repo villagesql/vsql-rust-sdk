@@ -34,6 +34,24 @@ Warning	3200	VDF error in function 'sdk_warn_if_negative': sdk_warn_if_negative:
 SELECT sdk_warn_if_negative(NULL);
 sdk_warn_if_negative(NULL)
 NULL
+# func! prerun without state
+SELECT sdk_repeat('ab', 3);
+sdk_repeat('ab', 3)
+ababab
+# A result longer than the starting buffer (8, rounded up to 1024) still grows: 1200 bytes
+SELECT LENGTH(sdk_repeat('ab', 600));
+LENGTH(sdk_repeat('ab', 600))
+1200
+# Error: prerun rejects a constant NULL count
+SELECT sdk_repeat('ab', NULL);
+ERROR HY000: Can't initialize function 'sdk_repeat'; sdk_repeat: the count can't be NULL
+# A NULL count from a column isn't a constant, so prerun admits it
+CREATE TABLE rn (n INT);
+INSERT INTO rn VALUES (NULL);
+SELECT sdk_repeat('ab', n) FROM rn;
+sdk_repeat('ab', n)
+NULL
+DROP TABLE rn;
 # Type: counter (i64, decimal string)
 SELECT counter::from_string('42');
 counter::from_string('42')

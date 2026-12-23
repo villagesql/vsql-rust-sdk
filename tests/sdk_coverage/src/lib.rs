@@ -45,6 +45,23 @@ fn sdk_warn_if_negative_impl(args: &[InValue]) -> VdfReturn {
     }
 }
 
+/// `s` repeated `n` times. A NULL count gives NULL.
+fn sdk_repeat_impl(args: &[InValue]) -> VdfReturn {
+    match (args.first(), args.get(1)) {
+        (Some(InValue::String(s)), Some(InValue::Int(n))) => {
+            VdfReturn::string(s.repeat(usize::try_from(*n).unwrap_or(0)))
+        }
+        _ => VdfReturn::null(),
+    }
+}
+
+/// Prerun without state: rejects a constant NULL count before any row.
+fn sdk_repeat_check(args: PrerunArgs, out: PrerunResult<()>) {
+    if args.is_const_null(1) {
+        out.error("sdk_repeat: the count can't be NULL");
+    }
+}
+
 // ── Stateful vdf returning count of rows ─────────────────────────────────────
 struct Tracked {
     rows: i64,
@@ -665,6 +682,9 @@ villagesql::extension! {
             [villagesql::Type::Real] -> villagesql::Type::Real),
         villagesql::func!(sdk_warn_if_negative_impl, "sdk_warn_if_negative",
             [villagesql::Type::Int] -> villagesql::Type::Int),
+        villagesql::func!(sdk_repeat_impl, "sdk_repeat",
+            [villagesql::Type::String, villagesql::Type::Int] -> villagesql::Type::String,
+            prerun: sdk_repeat_check, buffer_size: 8),
         villagesql::func!(tvector_concat_impl, "tvector_concat",
             [villagesql::custom!("tvector"), villagesql::custom!("tvector")]
                 -> villagesql::custom!("tvector"),

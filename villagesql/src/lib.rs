@@ -2681,12 +2681,13 @@ macro_rules! __hooks {
 ///
 /// These change the code generated for the function, so they come in a fixed
 /// order, right after the signature and before any settings:
-/// `state:`, then `prerun:`, then optionally `postrun:`.
+/// `state:`, then `prerun:`, then optionally `postrun:`. `prerun:` may also come
+/// alone, without `state:`, to check a call before the first row.
 ///
 /// | Key | Meaning |
 /// |---|---|
 /// | `state:` | Type of the value carried across every row of one statement. |
-/// | `prerun:` | Function that allocates that value before the first row. |
+/// | `prerun:` | Function called once before the first row. With `state:` it allocates that value. Alone, it only checks the call. |
 /// | `postrun:` | Function that runs teardown after the last row, before the SDK drops the state. |
 ///
 /// Set `deterministic: true` only for a pure function. The server refuses a
@@ -2700,8 +2701,9 @@ macro_rules! __hooks {
 ///
 /// # Carrying state across a statement
 ///
-/// `state:` and `prerun:` go together, and they change the row function's signature
-/// from `fn(&[InValue]) -> VdfReturn` to `fn(&mut T, &[InValue]) -> VdfReturn`.
+/// `state:` needs `prerun:` which creates the state. Together they change the row
+/// function's signature from `fn(&[InValue]) -> VdfReturn` to
+/// `fn(&mut T, &[InValue]) -> VdfReturn`.
 ///
 /// The server calls the prerun function once, before the first row. It allocates the
 /// state and hands it over with [`PrerunResult::set_state`]. Every row then borrows
@@ -2734,6 +2736,29 @@ macro_rules! __hooks {
 /// let d = villagesql::func!(call_index, "call_index", [] -> villagesql::Type::Int,
 ///     state: i64, prerun: setup);
 /// # let _ = d;
+/// ```
+///
+/// # Checking a call before the first row
+///
+/// `prerun:` without `state:` names a `fn(PrerunArgs, PrerunResult<()>)`. It runs
+/// once before the first row and can reject the call with
+/// [`PrerunResult::error`] or size the result buffer with
+/// [`PrerunResult::request_buffer_size`]. The row function keeps its stateless
+/// signature, and a result too long for the buffer still grows it.
+///
+/// ```no_run
+/// # use villagesql::{InValue, PrerunArgs, PrerunResult, VdfReturn};
+/// # fn repeat(_args: &[InValue]) -> VdfReturn { VdfReturn::null() }
+/// fn check_repeat(args: PrerunArgs, out: PrerunResult<()>) {
+///     if args.is_const_null(1) {
+///         out.error("repeat: the count can't be NULL");
+///     }
+/// }
+///
+/// let e = villagesql::func!(repeat, "repeat",
+///     [villagesql::Type::String, villagesql::Type::Int] -> villagesql::Type::String,
+///     prerun: check_repeat);
+/// # let _ = e;
 /// ```
 ///
 /// # Working out type parameters
@@ -2785,7 +2810,8 @@ macro_rules! __hooks {
 macro_rules! func {
     // Forms are tried top to bottom, and each one's key list would also match
     // the keys that pick a more specific form. So the most specific comes first:
-    // prerun + postrun, then prerun, then plain (last).
+    // state + prerun + postrun, then state + prerun, then prerun only, then
+    // plain (last).
 
     // Prerun and author postrun: state with custom teardown that runs before
     // the automatic drop. `postrun:` names a fn(&mut State), optionally
@@ -2882,9 +2908,47 @@ macro_rules! func {
         }
     }};
 
+    // Prerun only: validation (+ optional buffer sizing), no state. The row
+    // function stays stateless, so an oversize result still grows the buffer.
+    ($impl_fn:ident, $sql_name:literal, [$($param:expr),* $(,)?] -> $ret:expr,
+     prerun: $prerun:ident
+     $(, $key:ident: $val:expr)* $(,)?) => {{
+        $crate::paste::paste! {
+            unsafe extern "C" fn [< __vsql_trampoline_ $impl_fn >](
+                _ctx: *mut $crate::sys::vef_context_t,
+                args: *mut $crate::sys::vef_vdf_args_t,
+                result: *mut $crate::sys::vef_vdf_result_t,
+            ) {
+                $crate::dispatch_vdf($impl_fn, args, result);
+            }
+            unsafe extern "C" fn [< __vsql_prerun_ $impl_fn >](
+                ctx: *mut $crate::sys::vef_context_t,
+                args: *mut $crate::sys::vef_prerun_args_t,
+                result: *mut $crate::sys::vef_prerun_result_t,
+            ) {
+                $crate::dispatch_prerun::<()>($prerun, ctx, args, result);
+            }
+            static [< __VSQL_PARAMS_ $impl_fn:upper >]: &[$crate::Type] = &[$($param),*];
+            let settings = $crate::__func_settings!($($key: $val), *);
+            $crate::FuncDescriptor {
+                sql_name: concat!($sql_name, "\0").as_bytes().as_ptr()
+                    as *const ::std::os::raw::c_char,
+                params: [< __VSQL_PARAMS_ $impl_fn:upper >],
+                returns: $ret,
+                trampoline: [< __vsql_trampoline_ $impl_fn >],
+                settings,
+                varargs: false,
+                prerun: Some([< __vsql_prerun_ $impl_fn >]),
+                postrun: None,
+                clear: None,
+                accumulate: None,
+            }
+        }
+     }};
+
     // Plain form: no per-statement state. Must stay LAST: its key list would
-    // also match `state: T, prerun: f`, so the stateful forms above must get
-    // the first chance. Any combination of setting keys works; each one left
+    // also match `state: T, prerun: f` or `prerun: f`, so the forms above must
+    //get the first chance. Any combination of setting keys works; each one left
     // out takes its value from `FuncSettings::DEFAULT`.
     ($impl_fn:ident, $sql_name:literal, [$($param:expr),* $(,)?] -> $ret:expr
      $(, $key:ident: $val:expr)* $(,)?) => {{
