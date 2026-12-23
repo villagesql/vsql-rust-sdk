@@ -4,9 +4,11 @@
 # source. The generated bindings are only as correct as these copies, and nothing
 # else in CI notices when the server's headers move.
 #
-# Every header comes from the server's dev ABI (villagesql/sdk): it carries the
-# protocol 5 bind hook and the current preview capability ABIs, which is what
-# the nightly server these examples are tested against implements.
+# Headers come from the server's SDK (villagesql/sdk). types.h and the preview
+# headers come from its dev ABI, which carries the protocol 5 bind hook and the
+# current preview capability ABIs that the nightly server implements. The
+# legacy headers hold the frozen registry forms of features the server has
+# moved to slots, which this crate keeps using until it moves too.
 #
 # One divergence is deliberate and allowed, in types.h: VEF_PARAM_VARARGS is spelled
 # as a literal rather than UINT_MAX, because bindgen only captures a #define it can
@@ -26,7 +28,7 @@ OURS="$REPO_ROOT/include/villagesql/abi"
 
 HEADERS=(
   types.h
-  preview/ping.h
+  legacy/ping.h
   preview/sys_var.h
   preview/status_var.h
   preview/keyring.h
@@ -37,6 +39,7 @@ HEADERS=(
 # Headers the server ships that the SDK deliberately doesn't vendor (yet). To start
 # vendoring one, move it to HEADERS and copy it into include/villagesql/abi/.
 NOT_VENDORED=(
+  preview/ping.h
   preview/auth.h
   preview/index.h
   preview/mysql_services.h

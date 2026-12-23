@@ -1,6 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=../include/villagesql/abi/types.h");
-    println!("cargo:rerun-if-changed=../include/villagesql/abi/preview/ping.h");
+    println!("cargo:rerun-if-changed=../include/villagesql/abi/legacy/ping.h");
     println!("cargo:rerun-if-changed=../include/villagesql/abi/preview/sys_var.h");
     println!("cargo:rerun-if-changed=../include/villagesql/abi/preview/status_var.h");
     println!("cargo:rerun-if-changed=../include/villagesql/abi/preview/keyring.h");
@@ -19,10 +19,11 @@ fn regenerate() {
     let include_dir = manifest_dir.parent().unwrap().join("include");
     let out_dir = manifest_dir.join("src/bindings");
     std::fs::create_dir_all(out_dir.join("preview")).expect("create bindings dir");
+    std::fs::create_dir_all(out_dir.join("legacy")).expect("create bindings dir");
 
     let headers = [
         ("villagesql/abi/types.h", "types.rs"),
-        ("villagesql/abi/preview/ping.h", "preview/ping.rs"),
+        ("villagesql/abi/legacy/ping.h", "legacy/ping.rs"),
         ("villagesql/abi/preview/sys_var.h", "preview/sys_var.rs"),
         (
             "villagesql/abi/preview/status_var.h",
@@ -47,20 +48,6 @@ fn regenerate() {
             .allowlist_type("VEF_.*")
             .allowlist_var("VEF_.*")
             .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
-
-        // A preview header that includes types.h, such as ping.h for its slot
-        // header, would otherwise emit every type of types.h again. types.rs
-        // already defines them in the same module.
-        if out_file != "types.rs" {
-            builder = builder.blocklist_file(".*/types\\.h");
-        }
-
-        // types.h only forward-declares the slot sub-structs, which their
-        // feature headers define. Skip them here so the two include!s don't
-        // collide.
-        if out_file == "types.rs" {
-            builder = builder.blocklist_type("vef_ping_service_t");
-        }
 
         // sql_query.h only forward-declares vef_thread_handle_t, since its
         // already defined by thread_worker.rs. Skip it here so the two

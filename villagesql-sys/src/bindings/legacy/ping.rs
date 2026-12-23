@@ -18,17 +18,3 @@ const _: () = {
     ["Offset of field: vef_preview_ping_t::ping"]
         [::std::mem::offset_of!(vef_preview_ping_t, ping) - 8usize];
 };
-#[repr(C)]
-pub struct vef_ping_service_t {
-    pub header: vef_slot_header_t,
-    pub ping: vef_ping_fn,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of vef_ping_service_t"][::std::mem::size_of::<vef_ping_service_t>() - 16usize];
-    ["Alignment of vef_ping_service_t"][::std::mem::align_of::<vef_ping_service_t>() - 8usize];
-    ["Offset of field: vef_ping_service_t::header"]
-        [::std::mem::offset_of!(vef_ping_service_t, header) - 0usize];
-    ["Offset of field: vef_ping_service_t::ping"]
-        [::std::mem::offset_of!(vef_ping_service_t, ping) - 8usize];
-};
