@@ -2,8 +2,8 @@
 //! Raw ABI is generated in villagesql-sys.
 //!
 //! Based on the server header `villagesql/sdk/include/villagesql/abi/legacy/ping.h`.
-//! This is a preview capability. The ABI is version-gated via the 'version' field
-//! and may change in future versions.
+//! That header holds the frozen legacy registry form, which does not change
+//! while Rust registers at protocols 3 and 5.
 
 use crate::preview::{Capability, RequiredCapability};
 use crate::sys::{vef_preview_ping_t, VEF_PREVIEW_PING_ABI_VERSION, VEF_PREVIEW_PING_NAME};
