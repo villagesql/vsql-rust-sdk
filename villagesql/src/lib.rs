@@ -5391,13 +5391,9 @@ mod tests {
         fn total(_: &String) -> VdfReturn {
             VdfReturn::null()
         }
-        let varargs =
-            crate::varargs_func!(echo, "v", [..] -> Type::Int, bind_and_check_types: hook);
-        assert!(varargs.settings.bind_and_check_types.is_some());
-        assert_eq!(varargs.required_protocol(), vef_protocol_t_VEF_PROTOCOL_5);
-
         let funcs = [
             crate::func!(echo, "f", [] -> Type::Int, bind_and_check_types: hook),
+            crate::varargs_func!(echo, "v", [..] -> Type::Int, bind_and_check_types: hook),
             crate::agg_func!(total, "a", [Type::Int] -> Type::Int,
                 state: String, clear: clear, accumulate: accumulate,
                 bind_and_check_types: hook),
