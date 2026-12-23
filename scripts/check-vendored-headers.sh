@@ -15,8 +15,10 @@
 # constant-fold and UINT_MAX folds differently on macOS and Linux. Any other
 # difference fails the job.
 #
-# A header the server ships that is in neither HEADERS nor NOT_VENDORED also
-# fails the job, so a new server header is a decision rather than a silent gap.
+# A legacy header the server ships that is not in HEADERS also fails the job,
+# so a registry form the crate uses is vendored rather than missed. Other new
+# server headers are dev features, which the crate does not use until it moves
+# to slots.
 #
 # Usage: check-vendored-headers.sh <server-source-dir>
 
@@ -34,18 +36,6 @@ HEADERS=(
   preview/keyring.h
   preview/thread_worker.h
   preview/sql_query.h
-)
-
-# Headers the server ships that the SDK deliberately doesn't vendor (yet). To start
-# vendoring one, move it to HEADERS and copy it into include/villagesql/abi/.
-NOT_VENDORED=(
-  preview/ping.h
-  preview/auth.h
-  preview/index.h
-  preview/mysql_services.h
-  preview/session_var.h
-  preview/statement_event.h
-  preview/storage.h
 )
 
 THEIRS="$SERVER_ROOT/villagesql/sdk/include/villagesql/abi"
@@ -90,14 +80,14 @@ for header in "${HEADERS[@]}"; do
   status=1
 done
 
-# Any server header that's in neither list is new: vendor it or add it to NOT_VENDORED.
+# Any legacy header not in HEADERS is new: vendor it.
 while IFS= read -r header; do
-  case " ${HEADERS[*]} ${NOT_VENDORED[*]} " in
+  case " ${HEADERS[*]} " in
     *" $header "*) ;;
-    *) echo "FAIL $header — new on the server; vendor it (HEADERS) or list it in NOT_VENDORED"
+    *) echo "FAIL $header — new legacy header on the server; vendor it (HEADERS)"
        status=1 ;;
   esac
-done < <(cd "$THEIRS" && find . -name '*.h' | sed 's#^\./##' | sort)
+done < <(cd "$THEIRS" && find legacy -name '*.h' | sort)
 
 if [ "$status" -ne 0 ]; then
   cat >&2 <<'MSG'
@@ -110,8 +100,7 @@ To fix:
   3. Regenerate the bindings:
        cargo build -p villagesql-sys --features villagesql-sys/regenerate-bindings
   4. Every header comes from villagesql/sdk/include/villagesql/abi/.
-  5. If a new header was added to the server, either vendor it or add it to
-     NOT_VENDORED in this script.
+  5. If the server added a legacy header, vendor it and add it to HEADERS.
 MSG
 fi
 
